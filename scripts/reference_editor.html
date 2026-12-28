@@ -1,39 +1,67 @@
 <!DOCTYPE html>
-<html lang="th"><head><meta charset="utf-8"><title>แก้เฉลยเสียงตัวอย่าง</title>
+<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>แก้เฉลยเสียงตัวอย่าง</title>
 <style>
-body{margin:0;font:16px/1.6 "Leelawadee UI",sans-serif;color:#1f2328;background:#eceef1}
-header{position:sticky;top:0;background:#fff;border-bottom:1px solid #d9dce1;padding:10px 20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;z-index:1}
-main{max-width:900px;margin:0 auto;padding:20px}details,section{background:#fff;border:1px solid #d9dce1;border-radius:8px;padding:14px 18px;margin-bottom:18px}
-h2{font-size:18px;margin:0 0 8px}audio{width:100%}button{font:inherit;font-size:14px;background:#fff;border:1px solid #c4c8ce;border-radius:6px;padding:3px 10px;cursor:pointer}button.pri{background:#185fa5;color:#fff;border-color:#185fa5}
-.row{display:grid;grid-template-columns:64px 1fr 130px;gap:10px;padding:8px 0 8px 8px;border-left:4px solid transparent}.row.on{border-color:#185fa5;background:#f3f7fc}.row.ok{opacity:.75}
-textarea{font:inherit;width:100%;box-sizing:border-box;border:1px solid #d9dce1;border-radius:6px;padding:6px 8px;resize:none;overflow:hidden}label{font-size:14px;display:block}.mute{color:#5d6570;font-size:14px}
-</style></head><body>
-<header><b>แก้เฉลยเสียงตัวอย่าง</b><button id="play" class="pri">เล่น/หยุด (F8)</button><button id="back">ย้อน 3 วินาที (F7)</button><button id="rep">ฟังแถวนี้ซ้ำ (F9)</button><button id="spd">1×</button><span id="cnt" class="mute"></span><button id="save" class="pri" style="margin-left:auto">บันทึกเป็นไฟล์</button><span id="msg" class="mute" role="status"></span></header>
-<main><details open><summary><b>วิธีเขียนเฉลย: เขียนสิ่งที่ได้ยิน ไม่ใช่สิ่งที่ควรพูด</b></summary><ul>
-<li>ฟังทุกแถวจนจบแม้ข้อความดูถูกแล้ว ร่างนี้มาจากโมเดล จึงอาจผิดแบบอ่านลื่น</li><li>คำว่า เอ่อ อ่า และคำพูดซ้ำ ให้เขียนตามที่ได้ยิน</li><li>จำนวนเขียนเป็นคำอ่าน เช่น ห้าสิบ ไม่ใช่ 50 และไม่ใช้ ๆ หรือ ฯ</li><li>คำอังกฤษเขียนเป็นอักษรอังกฤษ เว้นวรรคอย่างไรก็ได้</li><li>พูดซ้อนกันให้เขียนคนที่ดังกว่าก่อน</li><li>ฟังไม่ออก ให้ติ๊ก "ฟังไม่ออก" ระบบจะตัดเสียงแถวนั้นออกจากการวัด</li></ul>
-<p class="mute">สิ่งที่แก้เก็บในเบราว์เซอร์นี้อัตโนมัติ เสียงและข้อความไม่ออกจากเครื่อง เมื่อเสร็จให้กด "บันทึกเป็นไฟล์"</p></details><div id="clips"></div></main>
-<script>
+:root{color-scheme:light dark;--bg:#f3f4f6;--card:#fff;--line:#d5d9df;--text:#1b1f24;--mute:#5f6873;--main:#0b62b8;--on:#fff;--good:#1f7a3d;--warn:#8a5200}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1d21;--card:#26292f;--line:#4a505a;--text:#eceef1;--mute:#a3abb6;--main:#6db3f8;--on:#14171b;--good:#84d79b;--warn:#f2c46d}}
+*{box-sizing:border-box}body{margin:0;font:18px/1.7 "Leelawadee UI",sans-serif;color:var(--text);background:var(--bg)}
+main{max-width:820px;margin:0 auto;padding:28px 20px}
+#top{display:flex;justify-content:space-between;align-items:baseline;gap:16px}h1{font-size:24px;margin:0}.mute{color:var(--mute);font-size:16px}
+#dots{display:flex;gap:4px;margin:12px 0 20px}#dots button{flex:1;height:18px;padding:0;border:0;background:none;cursor:pointer}#dots button::before{content:"";display:block;height:8px;border-radius:4px;background:var(--line)}
+#dots .ok::before{background:var(--good)}#dots .unclear::before{background:var(--warn)}#dots .now::before{height:14px;outline:2px solid var(--main);outline-offset:1px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px 24px}
+.step{font-weight:600;margin:0 0 8px}.step+*{margin-bottom:22px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:8px;padding:8px 18px;cursor:pointer}button:focus-visible,textarea:focus{outline:2px solid var(--main);outline-offset:1px}
+.main{background:var(--main);border-color:var(--main);color:var(--on);font-weight:600}
+.line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#track{flex:1;min-width:120px;height:8px;border-radius:4px;background:var(--line);overflow:hidden}#fill{height:100%;width:0;background:var(--main)}
+textarea{display:block;width:100%;font:inherit;font-size:20px;line-height:1.8;color:inherit;background:none;border:1px solid var(--line);border-radius:8px;padding:10px 14px;resize:none;overflow:hidden}
+#next{font-size:20px;padding:12px 28px}#say{min-height:30px;margin:10px 0 0;color:var(--warn)}ul{margin:18px 0 0;padding-left:22px}[hidden]{display:none!important}
+</style></head><body><main>
+<div id="top"><h1 id="title"></h1><span id="left" class="mute"></span></div>
+<div id="dots" aria-label="ประโยคทั้งหมด"></div>
+<section id="work">
+<div class="card">
+<p class="step">1. ฟัง</p>
+<div class="line"><button id="play" class="main">เล่น</button><div id="track"><div id="fill"></div></div><button id="back">ย้อน 3 วินาที</button><button id="slow" aria-pressed="false">ช้าลง</button></div>
+<p class="step">2. แก้ให้ตรงกับที่ได้ยิน ถ้าตรงแล้วไม่ต้องแก้</p>
+<textarea id="text" rows="1" spellcheck="false" aria-label="ข้อความของประโยคนี้"></textarea>
+<p class="step">3. ไปต่อ</p>
+<div class="line"><button id="next" class="main">ตรงแล้ว ไปประโยคถัดไป</button><button id="skip">ฟังไม่ออก ข้าม</button><button id="prev" style="margin-left:auto">กลับ</button></div>
+</div>
+<p id="say" role="status"></p>
+<ul class="mute"><li>เขียนทุกคำที่ได้ยิน รวมคำว่า เอ่อ อ่า และคำพูดซ้ำ</li><li>ตัวเลขเขียนเป็นคำอ่าน เช่น ห้าสิบ ไม่ใช้ 50 และไม่ใช้ ๆ</li><li>แป้นลัด: Enter ไปต่อ, F8 เล่นหรือหยุด, F7 ย้อน 3 วินาที</li></ul>
+</section>
+<section id="end" class="card" hidden><p class="step">ฟังครบทุกประโยคแล้ว เหลือขั้นสุดท้าย</p>
+<p>กดบันทึก แล้วเก็บไฟล์ไว้ใน Downloads หรือโฟลเดอร์เดียวกับหน้านี้</p><div class="line"><button id="save" class="main">บันทึกไฟล์เฉลย</button><button id="review">กลับไปดูประโยค</button></div><p id="saved" role="status"></p></section>
+<p class="mute">หยุดพักได้ทุกเมื่อ หน้านี้จำงานไว้ให้ในเบราว์เซอร์นี้ เสียงและข้อความไม่ออกจากเครื่อง</p>
+</main><script>
 const DATA=/*DATA*/null;
-const $=s=>document.querySelector(s),KEY='mtsm-ref-'+DATA.id,sp=[1,.75,1.25,1.5];let si=0,cur=null,stopAt=null;
-const saved=JSON.parse(localStorage.getItem(KEY)||'{}');const rows=[];
-const fmt=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');
-DATA.clips.forEach((c,ci)=>{const S=document.createElement('section'),h=document.createElement('h2'),a=document.createElement('audio');h.textContent='ช่วงที่ '+(ci+1)+' (นาทีที่ '+fmt(c.source_start)+' ของประชุม)';a.src=c.file;a.controls=true;a.preload='metadata';S.append(h,a);
-a.onplay=()=>{document.querySelectorAll('audio').forEach(x=>x!==a&&x.pause())};
-a.ontimeupdate=()=>{if(stopAt!==null&&cur&&cur.a===a&&a.currentTime>=stopAt){a.pause();stopAt=null}if(!a.paused)rows.forEach(r=>r.el.classList.toggle('on',r.a===a&&a.currentTime>=r.s&&a.currentTime<r.e))};
-c.rows.forEach((u,ui)=>{const id=ci+'-'+ui,v=saved[id]||{text:u.text,ok:false,unclear:false},R=document.createElement('div');R.className='row';const t=document.createElement('button'),x=document.createElement('textarea'),m=document.createElement('div');t.textContent=fmt(u.start);x.value=v.text;x.spellcheck=false;x.setAttribute('aria-label','ข้อความเวลา '+fmt(u.start));
-const r={id,a,s:u.start,e:u.end,ci,x,el:R,draft:u.text};const box=(n,k)=>{const l=document.createElement('label'),i=document.createElement('input');i.type='checkbox';i.checked=v[k];l.append(i,' '+n);m.append(l);r[k]=i;i.onchange=store};box('ฟังและแก้แล้ว','ok');box('ฟังไม่ออก','unclear');
-const grow=()=>{x.style.height='auto';x.style.height=x.scrollHeight+4+'px'};r.grow=grow;x.oninput=()=>{x.value=x.value.replace(/\n/g,' ');grow();store()};x.onfocus=()=>{cur=r};t.onclick=()=>{cur=r;repeat()};R.append(t,x,m);S.append(R);rows.push(r)});$('#clips').append(S)});
-rows.forEach(r=>r.grow());cur=rows[0];
-function state(){return Object.fromEntries(rows.map(r=>[r.id,{text:r.x.value,ok:r.ok.checked,unclear:r.unclear.checked}]))}
-const done=r=>r.ok.checked||r.unclear.checked;
-function count(){rows.forEach(r=>r.el.classList.toggle('ok',done(r)));$('#cnt').textContent='เสร็จ '+rows.filter(done).length+' จาก '+rows.length+' แถว'}
-function store(){try{localStorage.setItem(KEY,JSON.stringify(state()))}catch(e){$('#msg').textContent='เก็บอัตโนมัติไม่ได้ ให้กดบันทึกเป็นไฟล์บ่อย ๆ'}count()}
-function toggle(){const p=[...document.querySelectorAll('audio')].find(a=>!a.paused);if(p){p.pause();return}stopAt=null;if(cur.a.currentTime<cur.s||cur.a.currentTime>=cur.e)cur.a.currentTime=cur.s;cur.a.play()}
-function repeat(){cur.a.currentTime=cur.s;stopAt=cur.e;cur.a.play()}
-function back(){const a=[...document.querySelectorAll('audio')].find(a=>!a.paused)||cur.a;a.currentTime=Math.max(0,a.currentTime-3)}
-$('#play').onclick=toggle;$('#rep').onclick=repeat;$('#back').onclick=back;$('#spd').onclick=()=>{si=(si+1)%4;$('#spd').textContent=sp[si]+'×';document.querySelectorAll('audio').forEach(a=>a.playbackRate=sp[si])};
-document.addEventListener('keydown',k=>{const f={F7:back,F8:toggle,F9:repeat}[k.key];if(f){k.preventDefault();f()}});
-function output(){return JSON.stringify({id:DATA.id,draft_profile:DATA.draft_profile,rows:rows.map(r=>({clip:r.ci+1,start:r.s,end:r.e,text:r.x.value,draft:r.draft,done:r.ok.checked,unclear:r.unclear.checked}))},null,1)}
-$('#save').onclick=async()=>{const left=rows.filter(r=>!done(r)).length,note=left?' ยังเหลือ '+left+' แถว':' ครบทุกแถว';try{if(window.showSaveFilePicker){const h=await showSaveFilePicker({suggestedName:'reference.json',types:[{accept:{'application/json':['.json']}}]}),w=await h.createWritable();await w.write(output());await w.close()}else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([output()],{type:'application/json'}));a.download='reference.json';a.click()}$('#msg').textContent='บันทึกแล้ว'+note}catch(e){if(e.name!=='AbortError')$('#msg').textContent='บันทึกไม่สำเร็จ: '+e.message}};
-count();
+const $=id=>document.getElementById(id),KEY='mtsm-ref-'+DATA.id;
+let saved={};try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+const audios=DATA.clips.map(c=>{const a=new Audio(c.file);a.preload='auto';return a});
+const rows=DATA.clips.flatMap((c,ci)=>c.rows.map((u,ui)=>{const id=ci+'-'+ui,v=saved[id]||{};return{id,ci,a:audios[ci],s:u.start,e:u.end,draft:u.text,text:v.text??u.text,ok:!!v.ok,unclear:!!v.unclear,heard:!!(v.ok||v.unclear)}}));
+const done=r=>r.ok||r.unclear;
+let at=0;
+function store(){try{localStorage.setItem(KEY,JSON.stringify(Object.fromEntries(rows.map(r=>[r.id,{text:r.text,ok:r.ok,unclear:r.unclear}]))))}catch(e){$('say').textContent='เบราว์เซอร์นี้จำงานไม่ได้ อย่าปิดหน้านี้ก่อนบันทึกไฟล์'}}
+rows.forEach((r,i)=>{const b=document.createElement('button');b.setAttribute('aria-label','ประโยคที่ '+(i+1));b.onclick=()=>show(i);$('dots').append(b)});
+function marks(){[...$('dots').children].forEach((b,i)=>b.className=(rows[i].ok?'ok ':rows[i].unclear?'unclear ':'')+(i===at&&!$('work').hidden?'now':''));const n=rows.filter(r=>!done(r)).length;$('left').textContent=n?'เหลืออีก '+n+' ประโยค':'ครบแล้ว'}
+function grow(){const t=$('text');t.style.height='auto';t.style.height=t.scrollHeight+4+'px'}
+function stop(){audios.forEach(a=>a.pause())}
+function show(i,play){stop();at=i;const r=rows[i];$('work').hidden=false;$('end').hidden=true;$('title').textContent='ประโยคที่ '+(i+1)+' จาก '+rows.length;$('text').value=r.text;$('say').textContent='';$('prev').disabled=!i;$('fill').style.width=0;r.a.currentTime=r.s;grow();marks();if(play)start()}
+function finish(){stop();$('work').hidden=true;$('end').hidden=false;$('title').textContent='เสร็จแล้ว';marks()}
+function start(){const r=rows[at];if(r.a.currentTime<r.s-.05||r.a.currentTime>=r.e-.05)r.a.currentTime=r.s;r.a.play().catch(()=>{$('say').textContent='กดปุ่มเล่นเพื่อฟัง'})}
+function toggle(){const r=rows[at];if(r.a.paused)start();else r.a.pause()}
+function back(){const r=rows[at];r.a.currentTime=Math.max(r.s,r.a.currentTime-3);if(r.a.paused)start()}
+function tick(){const r=rows[at],t=r.a.currentTime;if(!r.a.paused){$('fill').style.width=100*Math.min(1,Math.max(0,(t-r.s)/(r.e-r.s)))+'%';if(t>=r.e-.05){r.heard=true;r.a.pause()}}}
+setInterval(tick,40);
+audios.forEach(a=>{a.onplay=a.onpause=()=>{$('play').textContent=rows[at].a.paused?'เล่น':'หยุด'};a.onended=()=>{if(rows[at].a===a)rows[at].heard=true}});
+function advance(){const n=rows.length;for(let k=1;k<=n;k++){const i=(at+k)%n;if(!done(rows[i])){show(i,true);return}}finish()}
+function mark(unclear){const r=rows[at];if(!r.heard){start();$('say').textContent='ฟังให้จบประโยคก่อน แล้วกดอีกครั้ง';return}if(!unclear&&!r.text.trim()){$('say').textContent='ยังไม่มีข้อความ ถ้าฟังไม่รู้เรื่องให้กด "ฟังไม่ออก ข้าม"';return}r.ok=!unclear;r.unclear=unclear;store();advance()}
+$('text').oninput=()=>{const t=$('text');if(t.value.includes('\n'))t.value=t.value.replace(/\n/g,' ');rows[at].text=t.value;grow();store()};
+$('play').onclick=toggle;$('back').onclick=back;$('next').onclick=()=>mark(false);$('skip').onclick=()=>mark(true);$('prev').onclick=()=>show(at-1);$('review').onclick=()=>show(0);
+$('slow').onclick=()=>{const on=audios[0].playbackRate===1;audios.forEach(a=>a.playbackRate=on?.75:1);$('slow').setAttribute('aria-pressed',on);$('slow').textContent=on?'ความเร็วปกติ':'ช้าลง'};
+document.addEventListener('keydown',k=>{if($('work').hidden)return;if(k.key==='F8'){k.preventDefault();toggle()}else if(k.key==='F7'){k.preventDefault();back()}else if(k.key==='Enter'&&k.target===$('text')&&!k.isComposing){k.preventDefault();if(!k.repeat)mark(false)}});
+function output(){return JSON.stringify({id:DATA.id,draft_profile:DATA.draft_profile,rows:rows.map(r=>({clip:r.ci+1,start:r.s,end:r.e,text:r.text,draft:r.draft,done:r.ok,unclear:r.unclear}))},null,1)}
+$('save').onclick=async()=>{try{if(window.showSaveFilePicker){const h=await showSaveFilePicker({suggestedName:'reference.json',types:[{accept:{'application/json':['.json']}}]}),w=await h.createWritable();await w.write(output());await w.close()}else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([output()],{type:'application/json'}));a.download='reference.json';a.click()}$('saved').textContent='บันทึกแล้ว กลับไปบอก Claude ว่า "แก้เสร็จแล้ว" ได้เลย'}catch(e){if(e.name!=='AbortError')$('saved').textContent='บันทึกไม่สำเร็จ: '+e.message}};
+window.onresize=grow;
+const first=rows.findIndex(r=>!done(r));if(first<0)finish();else show(first);
 </script></body></html>
