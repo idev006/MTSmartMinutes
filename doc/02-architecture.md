@@ -67,7 +67,7 @@ flowchart TB
 | `core/worker.py` | จุดเริ่มของโปรเซสถอดเสียง ไม่แตะฐานข้อมูล | ออกแบบ |
 | [engines/media](../src/mtsmartminutes/engines/media/ffmpeg.py) | แปลงเสียง แบ่งช่วงที่จุดเงียบ ตรวจความเงียบ | มีแล้ว |
 | [engines/asr](../src/mtsmartminutes/engines/asr/pythaiasr_adapter.py) | adapter ของโมเดล (D-004) และโมเดลจำลองสำหรับเทสต์ | มีแล้ว |
-| `engines/export` | เขียน txt, srt, json | ออกแบบ |
+| `engines/export` | เขียน txt, srt, json และ docx ของบทถอดเทป (PR 4) | ออกแบบ |
 | [cli.py](../src/mtsmartminutes/cli.py) | ถอดเสียงและเทียบโมเดลจากบรรทัดคำสั่ง | มีแล้ว |
 | `ui/` | หน้าจอ | ออกแบบ |
 
@@ -146,7 +146,7 @@ flowchart LR
 | ระยะ | ส่วนที่เพิ่ม | ส่วนที่ไม่ต้องแก้ |
 |---|---|---|
 | 2 | Sub Engine `diarization` ทำงานใน worker หลังถอดเสียง, ตารางผู้พูด | adapter ถอดเสียง |
-| 3 | Sub Engine `summary` เป็นจุดเดียวที่ส่งข้อความออก, ตัวเขียน docx และ pdf ใน `export` | media, asr, worker |
+| 3 | Sub Engine `summary` เป็นจุดเดียวที่ส่งข้อความออก, ตัวเขียนรายงานแบบจัดรูปแบบ docx และ pdf ใน `export` | media, asr, worker |
 | 4 | หน้าประวัติและการลบ, ตัวติดตั้งที่รวม Python และ FFmpeg | Core และ Sub Engine |
 
 โมเดลใหม่: ดูวิธีเพิ่มใน [README ของโปรเจกต์](../README.md)
