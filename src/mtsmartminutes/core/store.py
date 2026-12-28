@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .contracts import SAMPLE_RATE, EngineError, Meeting, Part, Run, Sentence, TextSpan
+from .contracts import SAMPLE_RATE, EngineError, Meeting, Part, Run, Sentence, Speaker, TextSpan
 from .text import clean
 
 _SCHEMA_1 = """
@@ -59,8 +59,17 @@ CREATE TABLE edit_change (
 CREATE INDEX block_by_attempt ON block (attempt_id, start_ms);
 CREATE INDEX utterance_by_segment ON utterance (attempt_id, segment_seq);
 """
-MIGRATIONS = [_SCHEMA_1]
-_EDITABLE = ("text", "reviewed", "unsure")
+_SCHEMA_2 = """
+CREATE TABLE speaker (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES run,
+    seq INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', UNIQUE (run_id, seq));
+ALTER TABLE segment ADD COLUMN speaker_id INTEGER REFERENCES speaker;
+ALTER TABLE segment ADD COLUMN speaker_unsure INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE block ADD COLUMN speaker_id INTEGER REFERENCES speaker;
+ALTER TABLE block ADD COLUMN speaker_unsure INTEGER NOT NULL DEFAULT 0;
+"""
+MIGRATIONS = [_SCHEMA_1, _SCHEMA_2]
+_EDITABLE = ("text", "reviewed", "unsure", "speaker_id", "speaker_unsure")
 _TIMES = ("start_ms", "end_ms", "start_estimated", "end_estimated")
 _STATE = (*_EDITABLE, *_TIMES, "active")
 
@@ -172,12 +181,29 @@ class Store:
             )
             for p in parts
         )
-        return Run(**row, parts=views)
+        speakers = self._db.execute(
+            "SELECT id, seq, name FROM speaker WHERE run_id = ? ORDER BY seq", (run,)
+        )
+        return Run(**row, parts=views, speakers=tuple(Speaker(**s) for s in speakers))
 
     # Transcription results
 
-    def save_plan(self, run: int, parts: list[list[tuple[int, int]]]) -> None:
+    def save_plan(
+        self,
+        run: int,
+        parts: list[list[tuple[int, int]]],
+        who: dict[int, tuple[int, bool]] | None = None,
+    ) -> None:
+        """`who` gives the speaker, and whether that is certain, by first sample."""
+        who = who or {}
         with self._change() as db:
+            people = {
+                seq: db.execute(
+                    "INSERT INTO speaker (run_id, seq) VALUES (?, ?)", (run, seq)
+                ).lastrowid
+                for seq in sorted({speaker for speaker, _ in who.values()})
+            }
+            voice = {start: (people[seq], not sure) for start, (seq, sure) in who.items()}
             row = self._one("SELECT profile, settings_json, meeting_id FROM run WHERE id = ?", run)
             for seq, segments in enumerate(parts):
                 start = segments[0][0]
@@ -193,9 +219,12 @@ class Store:
                 ).lastrowid
                 db.execute("UPDATE part SET current_attempt_id = ? WHERE id = ?", (attempt, part))
                 db.executemany(
-                    "INSERT INTO segment (attempt_id, seq, start_sample, sample_count) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(attempt, i, s, n) for i, (s, n) in enumerate(segments)],
+                    "INSERT INTO segment (attempt_id, seq, start_sample, sample_count, "
+                    "speaker_id, speaker_unsure) VALUES (?, ?, ?, ?, ?, ?)",
+                    [
+                        (attempt, i, s, n, *voice.get(s, (None, False)))
+                        for i, (s, n) in enumerate(segments)
+                    ],
                 )
             duration = _ms(sum(parts[-1][-1])) if parts else 0
             db.execute(
@@ -247,8 +276,10 @@ class Store:
                     (attempt, seq, number, *times, span.text),
                 ).lastrowid
                 block = db.execute(
-                    "INSERT INTO block (attempt_id, start_ms, end_ms, text) VALUES (?, ?, ?, ?)",
-                    (attempt, *times, span.text),
+                    "INSERT INTO block (attempt_id, start_ms, end_ms, text, speaker_id, "
+                    "speaker_unsure) SELECT ?, ?, ?, ?, speaker_id, speaker_unsure "
+                    "FROM segment WHERE attempt_id = ? AND seq = ?",
+                    (attempt, *times, span.text, attempt, seq),
                 ).lastrowid
                 db.execute("INSERT INTO block_source VALUES (?, ?)", (block, utterance))
             left = self._one(
@@ -297,14 +328,15 @@ class Store:
     def sentences(self, run: int) -> list[Sentence]:
         rows = self._db.execute(
             "SELECT b.id, p.seq AS part, b.start_ms, b.end_ms, b.text, b.reviewed, b.unsure, "
-            "b.start_estimated, b.end_estimated, (SELECT group_concat(raw_text, ' ') FROM "
+            "b.start_estimated, b.end_estimated, b.speaker_id, b.speaker_unsure, "
+            "(SELECT group_concat(raw_text, ' ') FROM "
             "(SELECT u.raw_text FROM block_source s JOIN utterance u ON u.id = s.utterance_id "
             "WHERE s.block_id = b.id ORDER BY u.start_ms, u.id)) AS raw_text "
             "FROM part p JOIN block b ON b.attempt_id = p.current_attempt_id "
             "WHERE p.run_id = ? AND b.active ORDER BY p.seq, b.start_ms, b.id",
             (run,),
         )
-        flags = ("reviewed", "unsure", "start_estimated", "end_estimated")
+        flags = ("reviewed", "unsure", "start_estimated", "end_estimated", "speaker_unsure")
         return [Sentence(**(dict(r) | {f: bool(r[f]) for f in flags})) for r in rows]
 
     def edit(self, block: int, kind: str, **values) -> None:
@@ -316,6 +348,39 @@ class Store:
             return
         with self._change():
             self._record(row["run_id"], kind, {block: (before, after)})
+
+    def name_speaker(self, speaker: int, name: str) -> None:
+        with self._change() as db:
+            db.execute("UPDATE speaker SET name = ? WHERE id = ?", (name, speaker))
+
+    def add_speaker(self, block: int) -> int:
+        row = self._active(block)
+        with self._change() as db:
+            new = db.execute(
+                "INSERT INTO speaker (run_id, seq) SELECT ?, coalesce(max(seq), -1) + 1 "
+                "FROM speaker WHERE run_id = ?",
+                (row["run_id"], row["run_id"]),
+            ).lastrowid
+            before = {name: row[name] for name in _EDITABLE}
+            after = before | {"speaker_id": new, "speaker_unsure": 0}
+            self._record(row["run_id"], "speaker", {block: (before, after)})
+        return new
+
+    def join_speakers(self, speaker: int, other: int) -> None:
+        """One undoable step; the empty speaker stays, so that undo can bring it back."""
+        run = self._one("SELECT run_id FROM speaker WHERE id = ?", speaker)["run_id"]
+        rows = self._db.execute(
+            "SELECT b.* FROM block b JOIN part p ON p.current_attempt_id = b.attempt_id "
+            "WHERE p.run_id = ? AND b.speaker_id = ? AND b.active",
+            (run, speaker),
+        ).fetchall()
+        changes = {}
+        for row in rows:
+            before = {name: row[name] for name in _EDITABLE}
+            changes[row["id"]] = (before, before | {"speaker_id": other})
+        if changes and speaker != other:
+            with self._change():
+                self._record(run, "speaker", changes)
 
     def split(self, block: int, head: str, tail: str) -> int:
         """Cut one sentence in two; the time of the cut is estimated from the text length."""
@@ -354,12 +419,15 @@ class Store:
             raise EngineError("SENTENCE_GONE")
         sources = [self._sources(first), self._sources(second)]
         before = {name: one[name] for name in _STATE} | {"sources": sources[0]}
+        longer = max(one, two, key=lambda row: row["end_ms"] - row["start_ms"])
         after = before | {
             "text": f"{one['text']} {two['text']}".strip(),
             "end_ms": max(one["end_ms"], two["end_ms"]),
             "end_estimated": two["end_estimated"],
             "reviewed": 0,
             "unsure": one["unsure"] or two["unsure"],
+            "speaker_id": longer["speaker_id"],
+            "speaker_unsure": int(one["speaker_id"] != two["speaker_id"]),
             "sources": sorted({*sources[0], *sources[1]}),
         }
         gone = {name: two[name] for name in _STATE}

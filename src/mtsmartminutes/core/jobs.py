@@ -40,6 +40,7 @@ class RunChanged:
 class StageChanged:
     run: int
     stage: str
+    share: float | None = None
 
 
 @dataclass(frozen=True)
@@ -107,8 +108,11 @@ class CoreEngine:
     def meetings(self) -> Future[list[Meeting]]:
         return self._thread.submit(lambda: self._store.meetings())
 
-    def start_run(self, meeting: int, profile: str, part_minutes: int) -> Future[int]:
-        return self._thread.submit(self._start, meeting, profile, part_minutes)
+    def start_run(
+        self, meeting: int, profile: str, part_minutes: int, people: int | None = None
+    ) -> Future[int]:
+        """`people` who speak: 0 lets the program count them, None does not tell them apart."""
+        return self._thread.submit(self._start, meeting, profile, part_minutes, people)
 
     def import_transcript(
         self, path: Path, profile: str, parts: list[tuple[int, int, list[TextSpan]]]
@@ -136,8 +140,31 @@ class CoreEngine:
 
     def set_review(self, sentence: int, reviewed: bool, unsure: bool) -> Future[None]:
         return self._thread.submit(
-            lambda: self._store.edit(sentence, "review", reviewed=reviewed, unsure=unsure)
+            lambda: self._store.edit(
+                sentence,
+                "review",
+                reviewed=reviewed,
+                unsure=unsure,
+                **({"speaker_unsure": False} if reviewed else {}),  # the name was seen too
+            )
         )
+
+    def name_speaker(self, speaker: int, name: str) -> Future[None]:
+        """The name appears everywhere in the transcript; an empty one takes it away."""
+        return self._thread.submit(lambda: self._store.name_speaker(speaker, _one_line(name)))
+
+    def set_speaker(self, sentence: int, speaker: int) -> Future[None]:
+        return self._thread.submit(
+            lambda: self._store.edit(sentence, "speaker", speaker_id=speaker, speaker_unsure=False)
+        )
+
+    def add_speaker(self, sentence: int) -> Future[int]:
+        """Give this sentence to a person the program has not found."""
+        return self._thread.submit(lambda: self._store.add_speaker(sentence))
+
+    def join_speakers(self, speaker: int, other: int) -> Future[None]:
+        """Two voices are one person: every sentence of `speaker` goes to `other`."""
+        return self._thread.submit(lambda: self._store.join_speakers(speaker, other))
 
     def split(self, sentence: int, head: str, tail: str) -> Future[int]:
         """Cut a sentence into the two given texts; returns the new second sentence."""
@@ -180,16 +207,17 @@ class CoreEngine:
             raise EngineError("MEDIA_UNREADABLE")
         return self._store.add_meeting(path.resolve(), sha256(path))
 
-    def _start(self, meeting: int, profile: str, part_minutes: int) -> int:
-        settings = self._settings(profile, part_minutes)
+    def _start(self, meeting: int, profile: str, part_minutes: int, people: int | None) -> int:
+        settings = self._settings(profile, part_minutes, people)
         run = self._store.create_run(meeting, profile, part_minutes, settings)
         self._changed(run)
         self._next()
         return run
 
-    def _settings(self, profile: str, part_minutes: int) -> str:
+    def _settings(self, profile: str, part_minutes: int, people: int | None = None) -> str:
         audio = replace(self.config.audio, part_minutes=part_minutes)  # checks the range
         settings = {"audio": asdict(audio), "asr": asdict(self.config.asr.get(profile))}
+        settings["people"] = people
         return json.dumps(settings, ensure_ascii=False)
 
     def _import_transcript(self, path: Path, profile: str, parts: list) -> int:
@@ -242,6 +270,7 @@ class CoreEngine:
             cache=self._cache(digest, config.audio.denoise),
             part_minutes=row["part_minutes"],
             pending=self._store.pending(run) if self._store.is_planned(run) else None,
+            people=settings.get("people"),
         )
         context = multiprocessing.get_context("spawn")
         receiver, sender = context.Pipe(duplex=False)
@@ -284,10 +313,10 @@ class CoreEngine:
             return
         run = active.run
         match message:
-            case worker.Stage(name):
-                self._on_event(StageChanged(run, name))
-            case worker.PartsPlanned(parts):
-                self._store.save_plan(run, parts)
+            case worker.Stage(name, share):
+                self._on_event(StageChanged(run, name, share))
+            case worker.PartsPlanned(parts, who):
+                self._store.save_plan(run, parts, who)
                 self._changed(run)
             case worker.EngineReady(engine):
                 self._store.set_engine(run, engine)

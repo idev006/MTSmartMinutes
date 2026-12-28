@@ -81,10 +81,13 @@ class FfmpegMedia:
             data = source.readframes(count)
         return np.frombuffer(data, "<i2").astype(np.float32) / 32768
 
-    def plan(self, cache: Path) -> list[tuple[int, int]]:
+    def length(self, cache: Path) -> int:
         with wave.open(str(cache), "rb") as source:
-            total = source.getnframes()
-        return self._cuts(lambda start, count: self.read_cache(cache, start, count), total)
+            return source.getnframes()
+
+    def plan(self, cache: Path, start: int, count: int) -> list[tuple[int, int]]:
+        cuts = self._cuts(lambda a, size: self.read_cache(cache, start + a, size), count)
+        return [(start + a, size) for a, size in cuts]
 
     def is_silent(self, samples: np.ndarray) -> bool:
         loudest = float(_frame_energy(samples).max(initial=0.0))

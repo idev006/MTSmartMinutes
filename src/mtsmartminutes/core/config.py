@@ -68,11 +68,21 @@ class AsrConfig:
 
 
 @dataclass(frozen=True)
+class DiarizationConfig:
+    """Who speaks when; the model files are below the folder of the models."""
+
+    adapter: str
+    segmentation: str
+    embedding: str
+
+
+@dataclass(frozen=True)
 class Config:
     app: AppConfig
     audio: AudioConfig
     ui: UiConfig
     asr: AsrConfig
+    diarization: DiarizationConfig
 
 
 _TYPES = {"str": str, "bool": bool, "dict": dict, "float": float, "int": int}
@@ -118,7 +128,7 @@ def _read(path: Path) -> dict:
 
 def parse_config(data: dict) -> Config:
     for key in data:
-        if key not in ("app", "audio", "ui", "asr"):
+        if key not in ("app", "audio", "ui", "asr", "diarization"):
             raise ConfigError(f"{key}: unknown section")
     asr = data.get("asr", {})
     for key in asr:
@@ -135,6 +145,7 @@ def parse_config(data: dict) -> Config:
         audio=_build(AudioConfig, data.get("audio", {}), "audio"),
         ui=_build(UiConfig, data.get("ui", {}), "ui"),
         asr=AsrConfig(profile=asr["profile"], profiles=profiles),
+        diarization=_build(DiarizationConfig, data.get("diarization", {}), "diarization"),
     )
 
 

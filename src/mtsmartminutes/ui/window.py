@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mtsmartminutes.core.contracts import EngineError, Run, Sentence
+from mtsmartminutes.core.contracts import EngineError, Run, Sentence, Speaker
 from mtsmartminutes.core.jobs import CoreEngine, RunChanged, SentencesAdded, StageChanged
 
 from .cards import CardList
@@ -43,6 +43,7 @@ from .components import Button, DropArea, SmoothBar, Toast, round_corners
 from .editor import TranscriptEditor
 from .messages import PARTS, STAGES, STATES, UNSURE, error_text, short_time
 from .motion import FAST, Motion
+from .people import SAMPLE_MS, PeopleDialog, badge, color_of, heard
 from .player import SPEEDS, Player
 from .theme import (
     SCHEMES,
@@ -96,6 +97,14 @@ class StartDialog(QDialog):
         form.setHorizontalSpacing(20)
         form.setVerticalSpacing(12)
         form.addRow("ไฟล์", QLabel(name))
+        self._people = QComboBox(accessibleName="จำนวนคนพูด")
+        self._people.addItem("ไม่แน่ใจ ให้โปรแกรมนับ", 0)
+        for count in range(1, 21):
+            self._people.addItem(f"{count} คน", count)
+        self._people.addItem("ไม่ต้องแยกผู้พูด", None)
+        form.addRow("คนพูดในไฟล์", self._people)
+        hint = QLabel("ถ้ารู้จำนวน เลือกให้ตรง จะแยกคนได้แม่นขึ้น", objectName="muted")
+        form.addRow("", hint)
         more = QCheckBox("ตั้งค่าเพิ่มเติม")
         form.addRow(more)
         form.addRow("โมเดล", self.profile)
@@ -119,6 +128,10 @@ class StartDialog(QDialog):
         stop.clicked.connect(self.reject)
         form.addRow(buttons)
 
+    @property
+    def people(self) -> int | None:
+        return self._people.currentData()
+
 
 class MainWindow(QMainWindow):
     def __init__(self, open_core: Callable[[Callable], CoreEngine]) -> None:
@@ -130,6 +143,8 @@ class MainWindow(QMainWindow):
         self._meeting: int | None = None
         self._epoch = 0  # grows with every edit, so that older answers are not shown
         self._speech_began: tuple[float, float] | None = None
+        self._stage = ""
+        self._people_dialog: PeopleDialog | None = None
         path = Path(self.core.config.app.data_dir) / "ui.ini"
         self._memory = QSettings(str(path), QSettings.Format.IniFormat)
         remembered = str(self._memory.value("theme", self.core.config.ui.theme))
@@ -160,6 +175,7 @@ class MainWindow(QMainWindow):
         )
         self.redo = self._button("", "redo", lambda: self._history(self.core.redo), "ทำซ้ำ (Ctrl+Y)")
         self.export = self._button("ส่งออก", "export", self.export_text, "ส่งออกเป็น txt", "outline")
+        self.people = self._button("ผู้พูด", "people", self.open_people)
         self.look = self._settings_menu()
 
         self.title = QPushButton(objectName="title", toolTip="เลือกการประชุมหรือช่วงเวลา")
@@ -191,7 +207,7 @@ class MainWindow(QMainWindow):
         mark = QLabel(pixmap=logo(36))
         row.addWidget(mark)
         row.addLayout(names, 1)
-        for widget in (self.undo, self.redo, self.export, self.look):
+        for widget in (self.people, self.undo, self.redo, self.export, self.look):
             row.addWidget(widget)
 
         self.meetings, self.parts = CardList("การประชุม"), CardList("ช่วงเวลา")
@@ -224,6 +240,15 @@ class MainWindow(QMainWindow):
         job.addWidget(self.stage)
         job.addWidget(self.bar, 1)
         job.addWidget(self.work)
+        self.hint = QWidget(objectName="job")  # the step after transcribing: names
+        self.hint_text = QLabel()
+        later = self._button("ไว้ทีหลัง", "", self._hide_hint)
+        name = self._button("ฟังเสียงและตั้งชื่อ", "people", self.open_people, "", "outline")
+        hint = QHBoxLayout(self.hint)
+        hint.setContentsMargins(16, 8, 16, 8)
+        hint.addWidget(self.hint_text, 1)
+        hint.addWidget(later)
+        hint.addWidget(name)
         self.back = self._button("", "back", self.go_back, "ย้อน 3 วินาที (F7)")
         self.play = self._button("", "play", self.toggle_play, "เล่นหรือหยุด (F8)", "play")
         self.play.setFixedSize(40, 40)
@@ -235,14 +260,23 @@ class MainWindow(QMainWindow):
         self.speed.setFixedWidth(64)
         self.speed.clicked.connect(self._choose_speed)
         above, below = QWidget(), QWidget()
-        line = QHBoxLayout(above)
-        line.setContentsMargins(0, 0, 0, 0)
+        both = QVBoxLayout(above)
+        both.setContentsMargins(0, 0, 0, 0)
+        both.setSpacing(8)
+        line, who = QHBoxLayout(), QHBoxLayout()
+        both.addLayout(line)
+        both.addLayout(who)
         line.setSpacing(12)
         line.addWidget(self.play)
         line.addWidget(self.back)
         line.addWidget(self.wave, 1)
         line.addWidget(self.speed)
         self.where = QLabel(objectName="muted")
+        self.speaker = Button(objectName="outline", toolTip="เปลี่ยนผู้พูดของประโยคนี้")
+        self.speaker.clicked.connect(self._choose_speaker)
+        who.addWidget(self.speaker)
+        who.addWidget(self.where)
+        who.addStretch()
         self.unsure = self._button(
             UNSURE, "next", self.skip, "ทำเครื่องหมายไว้ แล้วไปประโยคถัดไป", "outline"
         )
@@ -252,7 +286,6 @@ class MainWindow(QMainWindow):
         line = QHBoxLayout(below)
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(8)
-        line.addWidget(self.where)
         line.addStretch()
         line.addWidget(self.unsure)
         line.addWidget(self.done)
@@ -268,6 +301,7 @@ class MainWindow(QMainWindow):
         page.setContentsMargins(0, 0, 0, 0)
         page.setSpacing(0)
         page.addWidget(self.job)
+        page.addWidget(self.hint)
         page.addWidget(self.pages, 1)
         whole = QWidget()
         rows = QVBoxLayout(whole)
@@ -284,6 +318,12 @@ class MainWindow(QMainWindow):
             ("Ctrl+O", self.open_file),
         ):
             QShortcut(QKeySequence(key), self, activated=use)
+        for number in range(1, 10):
+            QShortcut(
+                QKeySequence(f"Alt+{number}"),
+                self,
+                activated=lambda place=number - 1: self._speaker_at(place),
+            )
         editor = self.editor
         editor.edited.connect(self._save_text)
         editor.play.connect(self._play_sentence)
@@ -374,7 +414,8 @@ class MainWindow(QMainWindow):
         QApplication.setPalette(palette(theme))
         self.setStyleSheet(style_sheet(theme))
         for button, name, color in self._icons:
-            button.setIcon(icon(name, getattr(theme, color), theme.muted))
+            if name:
+                button.setIcon(icon(name, getattr(theme, color), theme.muted))
         self.editor.set_theme(theme)
         self.wave.theme = theme
         self.wave.update()
@@ -386,6 +427,8 @@ class MainWindow(QMainWindow):
 
     def _on_playing(self, on: bool) -> None:
         self.play.setIcon(icon("pause" if on else "play", self.theme.on_accent, self.theme.muted))
+        if self._people_dialog and not on:
+            self._people_dialog.show_playing(False)
 
     def _open_list(self) -> None:
         self.list.adjustSize()
@@ -449,8 +492,15 @@ class MainWindow(QMainWindow):
                 self.ask(self.core.run(run), self._update_run)
             case SentencesAdded():
                 self._reload_sentences()
-            case StageChanged(_, stage):
+            case StageChanged(_, stage, share):
                 self.stage.setText(STAGES[stage])
+                if share is not None:
+                    self.stage.setText(f"{STAGES[stage]} {share:.0%}")
+                    self.bar.setRange(0, 1000)
+                    self.bar.setValue(round(1000 * share))
+                if stage != self._stage:
+                    self._stage = stage
+                    self._show_notice()
                 self._speech_began = None
                 if stage == "speech":
                     self._speech_began = (time.monotonic(), self.run.progress)
@@ -481,14 +531,18 @@ class MainWindow(QMainWindow):
     def _start(self, meeting: int, title: str) -> None:
         dialog = StartDialog(self, title, self.core)
         if dialog.exec():
-            self.start_run(meeting, dialog.profile.currentText(), dialog.minutes.value())
+            self.start_run(
+                meeting, dialog.profile.currentText(), dialog.minutes.value(), dialog.people
+            )
 
-    def start_run(self, meeting: int, profile: str, minutes: int) -> None:
+    def start_run(
+        self, meeting: int, profile: str, minutes: int, people: int | None = None
+    ) -> None:
         def started(_run: int) -> None:
             self._meeting = None  # show the new run even if the meeting is already selected
             self._reload_meetings(select=meeting)
 
-        self.ask(self.core.start_run(meeting, profile, minutes), started)
+        self.ask(self.core.start_run(meeting, profile, minutes, people), started)
 
     def _reload_meetings(self, select: int | None = None, select_first: bool = False) -> None:
         def show(meetings) -> None:
@@ -526,6 +580,7 @@ class MainWindow(QMainWindow):
         self.player.load(None)
         self.wave.set_audio(None)
         self.stage.clear()
+        self._stage = ""
         self.editor.show_rows([])
         self.editor.locked = False
         if meeting.run_id is None:
@@ -613,8 +668,26 @@ class MainWindow(QMainWindow):
         _restyle(self.done, "outline" if ready else "primary")
         color = self.theme.text if ready else self.theme.on_accent
         self.done.setIcon(icon("check", color, self.theme.muted))
+        self._show_people(finished, busy)
         self._show_current()
         self._show_notice()
+
+    def _show_people(self, finished: bool, busy: bool) -> None:
+        run, rows = self.run, self.editor.rows
+        speakers = run.speakers if run else ()
+        people = heard(speakers, rows)
+        self.editor.set_people({s.id: (s.title, color_of(s, self.theme)) for s in speakers})
+        self.people.setVisible(bool(rows) and (bool(people) or not busy))
+        self.people.setText(f"ผู้พูด {len(people)} คน" if people else "แยกผู้พูด")
+        tip = "ฟังเสียงและตั้งชื่อ" if people else "ถอดเสียงใหม่โดยแยกว่าใครพูด"
+        self.people.setToolTip(tip)
+        self.people.updateGeometry()
+        unnamed = bool(people) and not any(s.name for s, _ in people)
+        later = bool(run) and self._memory.value("no_names_for") == str(run.id)
+        self.hint_text.setText(f"พบผู้พูด {len(people)} คน ฟังเสียงแล้วบอกว่าใครเป็นใคร")
+        self.hint.setVisible(finished and unnamed and not later)
+        if self._people_dialog and run:
+            self._people_dialog.refresh(speakers, rows, busy)
 
     def _show_notice(self) -> None:
         run = self.run
@@ -631,6 +704,9 @@ class MainWindow(QMainWindow):
         elif run is None:
             title, more = "ยังไม่ได้ถอดเสียงไฟล์นี้", "เสียงไม่ออกจากเครื่องนี้"
             button = "เริ่มถอดเสียง"
+        elif run.state in ("queued", "running") and self._stage == "speakers":
+            title = STAGES["speakers"]
+            more = "ฟังทั้งไฟล์ก่อนหนึ่งรอบ แล้วข้อความจะทยอยขึ้นที่นี่"
         elif run.state in ("queued", "running"):
             title, more = "กำลังถอดเสียง", "ข้อความแรกจะขึ้นที่นี่ในอีกสักครู่ แล้วเริ่มตรวจได้ทันที"
         self.drop.framed = self._meeting is None
@@ -728,6 +804,105 @@ class MainWindow(QMainWindow):
 
         self._reload_sentences(shown)
 
+    # Speakers
+
+    def open_people(self) -> None:
+        if self.run is None or not self.editor.rows:
+            return
+        if not self.run.speakers:
+            self._separate()
+            return
+        self.editor.flush()
+        self.player.pause()
+        dialog = PeopleDialog(
+            self, self.theme, self._play_sample, self.player.pause, self._name_speaker, self._join
+        )
+        self._people_dialog = dialog
+        self._show_run()
+        dialog.exec()
+        self._people_dialog = None
+        self.player.pause()
+        self._on_current(self.editor.current)
+
+    def _separate(self) -> None:
+        """Sentences follow the speakers, so the recording is transcribed again."""
+        checked = sum(r.reviewed or r.unsure for r in self.editor.rows)
+        if checked:
+            question = (
+                f"ต้องถอดเสียงใหม่ทั้งไฟล์ {checked} ประโยคที่ตรวจไว้จะไม่ย้ายมา "
+                "และจะเปิดดูจากหน้านี้ไม่ได้อีก ทำต่อหรือไม่"
+            )
+            answer = QMessageBox.question(self, "แยกผู้พูด", question)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._start(self.run.meeting_id, self.run.title)
+
+    def _hide_hint(self) -> None:
+        self._memory.setValue("no_names_for", str(self.run.id))
+        self.hint.hide()
+
+    def _play_sample(self, row: Sentence) -> None:
+        if self.player.ready:
+            self.player.play_from(row.start_ms, min(row.end_ms, row.start_ms + SAMPLE_MS))
+
+    def _name_speaker(self, speaker: int, name: str) -> None:
+        self.ask(self.core.name_speaker(speaker, name), lambda _: self._reload_run())
+
+    def _join(self, speaker: int, other: int) -> None:
+        self._epoch += 1
+        self.ask(self.core.join_speakers(speaker, other), lambda _: self._reload_sentences())
+
+    def _reload_run(self) -> None:
+        if self.run:
+            self.ask(self.core.run(self.run.id), self._update_run)
+
+    def _present(self) -> list[Speaker]:
+        speakers = self.run.speakers if self.run else ()
+        return [speaker for speaker, _ in heard(speakers, self.editor.rows)]
+
+    def _choose_speaker(self) -> None:
+        row = self.editor.row(self.editor.current)
+        if row is None:
+            return
+        menu, group = QMenu(self), QActionGroup(self)
+        round_corners(menu)
+        for number, speaker in enumerate(self._present(), 1):
+            keys = f"\tAlt+{number}" if number < 10 else ""
+            choice = menu.addAction(badge(speaker, self.theme, 18), speaker.title + keys)
+            choice.triggered.connect(lambda _=False, s=speaker.id: self.set_speaker(s))
+            group.addAction(choice)
+        menu.addSeparator()
+        menu.addAction("คนอื่นที่ไม่อยู่ในรายการ").triggered.connect(self._new_speaker)
+        menu.addAction("ฟังเสียงและตั้งชื่อ").triggered.connect(self.open_people)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.speaker.mapToGlobal(self.speaker.rect().bottomLeft()))
+
+    def _speaker_at(self, place: int) -> None:
+        people = self._present()
+        if place < len(people):
+            self.set_speaker(people[place].id)
+
+    def set_speaker(self, speaker: int) -> None:
+        self.editor.flush()
+        row = self.editor.row(self.editor.current)
+        if row is None:
+            return
+        self._epoch += 1
+        self.editor.mark(replace(row, speaker_id=speaker, speaker_unsure=False))
+        self._show_run()
+        future = self.core.set_speaker(row.id, speaker)
+        self.ask(future, lambda _: self._reload_sentences(), self._reload_sentences)
+
+    def _new_speaker(self) -> None:
+        self.editor.flush()
+        self._epoch += 1
+
+        def added(_speaker: int) -> None:
+            self._reload_run()
+            self._reload_sentences()
+
+        self.ask(self.core.add_speaker(self.editor.current), added)
+
     def accept_and_next(self) -> None:
         self._mark_and_next(reviewed=True, unsure=False)
 
@@ -814,11 +989,22 @@ class MainWindow(QMainWindow):
 
     def _show_current(self) -> None:
         row = self.editor.row(self.editor.current)
-        if row is None:
+        if row is None or self.run is None:
             return
         self.wave.set_span(row.start_ms, row.end_ms)
         about = "~" if row.start_estimated else ""
+        person = next((s for s in self.run.speakers if s.id == row.speaker_id), None)
+        self.speaker.setVisible(person is not None)
+        if person:
+            self.speaker.setText(person.title + (" ?" if row.speaker_unsure else ""))
+            self.speaker.setIcon(badge(person, self.theme, 18))
+            self.speaker.setToolTip(
+                "โปรแกรมไม่แน่ใจว่าเป็นคนนี้ กดเพื่อเลือก" if row.speaker_unsure else "เปลี่ยนผู้พูดของประโยคนี้"
+            )
+            self.speaker.updateGeometry()
         state = UNSURE if row.unsure else "ตรวจแล้ว" if row.reviewed else "แก้ข้อความได้เลย"
+        if person and row.speaker_unsure and not row.reviewed:
+            state = "ไม่แน่ใจว่าใครพูด กดที่ชื่อเพื่อเลือก"
         self.where.setText(f"{about}{short_time(row.start_ms)}  ·  {state}")
 
     def _on_moved(self, position: int) -> None:

@@ -16,6 +16,7 @@ from mtsmartminutes.core.config import parse_config
 from mtsmartminutes.core.jobs import CoreEngine
 from mtsmartminutes.ui import motion
 from mtsmartminutes.ui.editor import PAGE_MARGIN, TranscriptEditor
+from mtsmartminutes.ui.people import PeopleDialog
 from mtsmartminutes.ui.theme import contrast, make_theme
 from mtsmartminutes.ui.window import MainWindow, StartDialog
 
@@ -432,3 +433,83 @@ def test_the_window_shows_only_what_the_next_step_needs(open_window, wav, monkey
     until(lambda: not any(r.needs_review for r in window.editor.rows))
     assert "ครบ" in window.count.text()
     assert (window.export.objectName(), window.done.objectName()) == ("primary", "outline")
+
+
+def spoken(window, wav, monkeypatch, people=2):
+    monkeypatch.setattr(StartDialog, "exec", lambda self: True)
+    monkeypatch.setattr(StartDialog, "people", people)
+    window.import_file(wav)
+    until(lambda: completed(window) and window.player.ready)
+
+
+def test_speakers_are_named_once_for_the_whole_transcript(open_window, wav, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch)
+    until(lambda: window.hint.isVisible())
+    assert window.people.text() == "ผู้พูด 2 คน" and window.speaker.text() == "ผู้พูด A"
+    played = []
+    monkeypatch.setattr(window.player, "play_from", lambda *a: played.append(a))
+
+    def use(dialog):
+        first, second = dialog.names
+        dialog.listen[first].click()
+        assert played and played[-1][1] - played[-1][0] <= 5000
+        dialog.names[first].setText("ประธาน")
+        QTest.keyClick(dialog.names[first], Qt.Key.Key_Return)
+        until(lambda: window.run.speakers[0].name == "ประธาน")
+        dialog._join(second, first)
+        until(lambda: list(dialog.names) == [first])
+        dialog.done(1)
+        return 1
+
+    monkeypatch.setattr(PeopleDialog, "exec", use)
+    window.people.click()
+    until(lambda: window.speaker.text() == "ประธาน")
+    assert not window.hint.isVisible() and window.people.text() == "ผู้พูด 1 คน"
+    window.undo.click()
+    until(lambda: window.people.text() == "ผู้พูด 2 คน")
+
+
+def test_the_speaker_of_one_sentence(open_window, wav, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch)
+    rows = window.editor.rows
+    first, other = (
+        rows[0].id,
+        next(r.speaker_id for r in rows if r.speaker_id != rows[0].speaker_id),
+    )
+    window.editor.go_to(first)
+    window._speaker_at(1)
+    assert window.speaker.text() == "ผู้พูด B"  # at once
+    until(lambda: not window.editor.locked)
+    window._reload_sentences()
+    until(lambda: window.editor.row(first).speaker_id == other)
+    assert window.editor.rows[2].speaker_id != other  # only this one
+    window._new_speaker()
+    until(lambda: window.speaker.text() == "ผู้พูด C")
+
+
+def test_separating_speakers_later_asks_before_leaving_checked_text(open_window, wav, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch, people=None)
+    assert window.people.text() == "แยกผู้พูด" and not window.speaker.isVisible()
+    window.done.click()
+    asked = []
+    answer = QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a) or answer)
+    run = window.run.id
+    window.people.click()
+    assert asked and window.run.id == run
+    answer = QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(StartDialog, "people", 2)
+    window.people.click()
+    until(lambda: window.run and window.run.id != run and completed(window))
+    until(lambda: window.speaker.isVisible())
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_speaker_colours_are_readable(dark):
+    theme = make_theme(dark, QColor("#0067c0"))
+    for color in theme.people:
+        for back in (theme.window, theme.page, theme.panel):
+            assert contrast(color, back) >= 4.5, (color, back)

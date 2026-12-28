@@ -38,10 +38,12 @@ flowchart TB
     media["Sub Engine: media [มีแล้ว]"]
     asr["Sub Engine: asr [มีแล้ว]"]
     export["Sub Engine: export [มีแล้วบางส่วน]"]
+    diar["Sub Engine: diarization [มีแล้ว]"]
     cli --> core
     ui --> core
     core -- "ผ่าน registry และสัญญา" --> media
     core -- "ผ่าน registry และสัญญา" --> asr
+    core -- "ผ่าน registry และสัญญา" --> diar
     core -- "ผ่าน registry และสัญญา" --> export
 ```
 
@@ -51,7 +53,7 @@ flowchart TB
 | `core` | ไลบรารีมาตรฐาน, numpy, rapidfuzz, สัญญาของตัวเอง, Sub Engine ผ่าน `registry` | import UI, CLI หรือ Sub Engine ตรง ๆ |
 | Sub Engine | `core.contracts`, ชนิดข้อมูลใน `core.config`, ไลบรารีของงานนั้น | เรียก Sub Engine อื่น, เปิดฐานข้อมูล |
 
-มีเทสต์ตรวจแล้ว (ตั้งใน [pyproject.toml](../pyproject.toml)) ว่า `core` ไม่ import engine, CLI หรือ PySide6 และ asr กับ media ไม่เรียกกัน และ UI ไม่เรียก engine หรือฐานข้อมูลตรง ๆ
+มีเทสต์ตรวจแล้ว (ตั้งใน [pyproject.toml](../pyproject.toml)) ว่า `core` ไม่ import engine, CLI หรือ PySide6 และ Sub Engine ไม่เรียกกัน และ UI ไม่เรียก engine หรือฐานข้อมูลตรง ๆ
 
 ## ส่วนประกอบ
 
@@ -67,6 +69,7 @@ flowchart TB
 | [core/worker.py](../src/mtsmartminutes/core/worker.py) | จุดเริ่มของโปรเซสถอดเสียง ไม่แตะฐานข้อมูล | มีแล้ว |
 | [engines/media](../src/mtsmartminutes/engines/media/ffmpeg.py) | แปลงเสียง แบ่งช่วงที่จุดเงียบ ตรวจความเงียบ | มีแล้ว |
 | [engines/asr](../src/mtsmartminutes/engines/asr/pythaiasr_adapter.py) | adapter ของโมเดล (D-004) และโมเดลจำลองสำหรับเทสต์ | มีแล้ว |
+| [engines/diarization](../src/mtsmartminutes/engines/diarization/sherpa_adapter.py) | บอกว่าใครพูดช่วงไหน (D-017) และตัวจำลองสำหรับเทสต์ | มีแล้ว |
 | `engines/export` | เขียน txt, srt, json และ docx ของบทถอดเทป (PR 4) | มีเฉพาะ txt |
 | [cli.py](../src/mtsmartminutes/cli.py) | ถอดเสียงและเทียบโมเดลจากบรรทัดคำสั่ง | มีแล้ว |
 | [ui/](../src/mtsmartminutes/ui/window.py) | หน้าจอ | มีรุ่นแรก |
@@ -83,7 +86,7 @@ flowchart LR
         ui["UI thread"] <--> jobs["Core: jobs และ store"]
     end
     subgraph work["โปรเซส worker: หนึ่งงานต่อครั้ง"]
-        media["media"] --> asr["asr"]
+        media["media"] --> diar["diarization"] --> asr["asr"]
     end
     jobs -- "งานและช่วงที่เหลือ" --> media
     asr -- "ผลทีละช่วง" --> jobs
@@ -146,7 +149,7 @@ flowchart LR
 
 | ระยะ | ส่วนที่เพิ่ม | ส่วนที่ไม่ต้องแก้ |
 |---|---|---|
-| 2 | Sub Engine `diarization` ทำงานใน worker หลังถอดเสียง, ตารางผู้พูด | adapter ถอดเสียง |
+| 2 (ทำแล้ว) | Sub Engine `diarization` ทำงานใน worker **ก่อน**ถอดเสียง เพื่อตัดประโยคตรงที่เปลี่ยนคน, ตารางผู้พูด | adapter ถอดเสียง |
 | 3 | Sub Engine `summary` เป็นจุดเดียวที่ส่งข้อความออก, ตัวเขียนรายงานแบบจัดรูปแบบ docx และ pdf ใน `export` | media, asr, worker |
 | 4 | หน้าประวัติและการลบ, ตัวติดตั้งที่รวม Python และ FFmpeg | Core และ Sub Engine |
 

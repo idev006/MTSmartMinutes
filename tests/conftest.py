@@ -13,6 +13,7 @@ def config_data():
     data = _read(CONFIG_DIR / "default.toml")
     data["asr"]["profiles"]["fake"] = {"adapter": "fake", "model": "ก"}
     data["asr"]["profile"] = "fake"
+    data["diarization"]["adapter"] = "fake"
     return data
 
 

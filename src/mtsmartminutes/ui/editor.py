@@ -29,12 +29,12 @@ from .motion import NORMAL, Motion
 from .theme import FONT, Theme
 from .wrap import ThaiWrap, breaks, utf16
 
-LEFT = RIGHT = 92  # least room for the time and the mark
+LEFT, RIGHT = 132, 92  # least room for the speaker with the time, and for the mark
 TEXT_WIDTH = 884  # longer lines are hard to read
 PAGE_MARGIN = 40
 EDGE = 12  # room beside the card for its shadow
 SPACE = 22  # between sentences
-ABOVE, BELOW = 72, 72  # room on the card for the player and the buttons
+ABOVE, BELOW = 112, 72  # room on the card for the player with the speaker, and the buttons
 SAVE_AFTER_MS = 1000
 _EDIT_KEYS = (QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Paste)
 
@@ -78,6 +78,7 @@ class TranscriptEditor(QTextEdit):
         self._dirty: int | None = None
         self._current = 0
         self._tools: tuple[QWidget, ...] = ()
+        self._people: dict[int, tuple[str, str]] = {}  # name and colour of each speaker
         self._motion = Motion(self, self._scroll_to, NORMAL)
         self._marked = (0, 1.0)  # the last sentence marked, and how far its mark has grown
         self._pop = Motion(self, self._grow_mark, NORMAL)
@@ -119,6 +120,11 @@ class TranscriptEditor(QTextEdit):
         self._wrap.rehighlight()
         self._loading = loading
         self._refresh()
+
+    def set_people(self, people: dict[int, tuple[str, str]]) -> None:
+        if people != self._people:
+            self._people = people
+            self._left.update()
 
     def set_tools(self, above: QWidget, below: QWidget) -> None:
         self._tools = (above, below)
@@ -256,7 +262,8 @@ class TranscriptEditor(QTextEdit):
     def _frame(self) -> None:
         """Room before the first and after the last sentence, so that they reach the middle."""
         form = self.document().rootFrame().frameFormat()
-        room = max(PAGE_MARGIN, round(self.viewport().height() * 0.5))
+        # The card is not even around its text: more of it is above.
+        room = max(PAGE_MARGIN, round(self.viewport().height() * 0.5) + (ABOVE - BELOW) // 2)
         if form.topMargin() != room or form.leftMargin() != PAGE_MARGIN:
             form.setMargin(PAGE_MARGIN)
             form.setTopMargin(room)
@@ -559,7 +566,20 @@ class TranscriptEditor(QTextEdit):
         painter.setPen(QColor(self._theme.muted))
         for row, box in self._others():
             text = ("~" if row.start_estimated else "") + short_time(row.start_ms)
-            place = QRectF(0, box.top() + 3, self._left.width() - 4, 24)
+            place = QRectF(0, box.top() + 3, self._left.width() - 4, 20)
+            person = self._people.get(row.speaker_id)
+            index = self._index[row.id]
+            if person and (not index or self._rows[index - 1].speaker_id != row.speaker_id):
+                name, color = person
+                name = painter.fontMetrics().elidedText(
+                    name + (" ?" if row.speaker_unsure else ""),
+                    Qt.TextElideMode.ElideRight,
+                    LEFT - 8,
+                )
+                painter.setPen(QColor(color))
+                painter.drawText(place, Qt.AlignmentFlag.AlignRight, name)
+                painter.setPen(QColor(self._theme.muted))
+                place.translate(0, 19)
             painter.drawText(place, Qt.AlignmentFlag.AlignRight, text)
 
     def _paint_marks(self, painter: QPainter) -> None:
@@ -583,7 +603,7 @@ class TranscriptEditor(QTextEdit):
 
     def _click_time(self, point) -> None:
         for row, box in self._others():
-            if box.top() <= point.y() < box.top() + 30:
+            if box.top() <= point.y() < box.top() + 44:
                 self.play.emit(row.id)
                 return
 

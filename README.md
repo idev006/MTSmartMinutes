@@ -16,6 +16,13 @@ git config core.hooksPath .githooks
 บรรทัดแรกและ `whisper` ใช้เฉพาะโปรไฟล์ `accurate` โปรไฟล์อื่นติดตั้งแค่ `.[dev]` ก็พอ
 โมเดลดาวน์โหลดเองครั้งแรก ไปที่ `<data_dir>/models`
 
+โมเดลแยกผู้พูดต้องวางเองครั้งเดียว จากหน้า releases ของ [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases)
+
+| ไฟล์ | วางใน `<data_dir>/models/diarization/` |
+|---|---|
+| `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` (tag `speaker-segmentation-models`) | แตกไฟล์ใน `segmentation/` |
+| `wespeaker_en_voxceleb_CAM++.onnx` (tag `speaker-recongition-models`) | `embedding/` |
+
 ## ใช้งาน
 
 ```powershell
@@ -33,6 +40,7 @@ git config core.hooksPath .githooks
 
 เปิดหรือลากไฟล์เสียงมาวาง ตรวจแก้ระหว่างที่ยังถอดอยู่ได้ การแก้บันทึกเองหลังหยุดพิมพ์ 1 วินาที
 กด Enter เมื่อประโยคถูกต้องเพื่อไปประโยคถัดไป กด Ctrl+Enter กลางประโยคเพื่อแยก กด Backspace ที่ต้นประโยคหรือ Delete ที่ท้ายประโยคเพื่อรวม และ Ctrl+Z เพื่อย้อนกลับ
+โปรแกรมบอกว่าใครพูด: กด "ผู้พูด" เพื่อฟังเสียงแต่ละคนและตั้งชื่อครั้งเดียวทั้งเอกสาร ประโยคที่ผิดคนกดชื่อบนการ์ดหรือ Alt+1 ถึง Alt+9
 ปิดโปรแกรมระหว่างถอดแล้วเปิดใหม่ กด "ถอดเสียงต่อ" ได้ ข้อมูลอยู่ใน `<data_dir>/mtsm.db`
 
 ## ตั้งค่าและเปลี่ยนโมเดล

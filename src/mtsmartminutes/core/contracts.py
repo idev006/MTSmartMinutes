@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -31,6 +32,16 @@ class TextSpan:
     start: float
     end: float
     text: str
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One person speaks from `start` to `end`, in samples; `speaker` counts from 0."""
+
+    start: int
+    end: int
+    speaker: int
+    sure: bool = True
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,23 @@ class Transcript:
 
 
 @dataclass(frozen=True)
+class Speaker:
+    """A voice found in a recording; `name` is empty until the user gives one."""
+
+    id: int
+    seq: int
+    name: str
+
+    @property
+    def letter(self) -> str:
+        return chr(ord("A") + self.seq) if self.seq < 26 else str(self.seq + 1)
+
+    @property
+    def title(self) -> str:
+        return self.name or f"ผู้พูด {self.letter}"
+
+
+@dataclass(frozen=True)
 class Sentence:
     """One editable sentence. `raw_text` is what the model returned and never changes."""
 
@@ -77,6 +105,8 @@ class Sentence:
     unsure: bool
     start_estimated: bool = False
     end_estimated: bool = False
+    speaker_id: int | None = None
+    speaker_unsure: bool = False
 
     @property
     def needs_review(self) -> bool:
@@ -110,6 +140,7 @@ class Run:
     state: str  # queued, running, completed, incomplete, cancelled, failed, interrupted
     error_code: str | None
     parts: tuple[Part, ...]
+    speakers: tuple[Speaker, ...] = ()
 
     @property
     def progress(self) -> float:
@@ -144,8 +175,27 @@ class MediaEngine(Protocol):
 
     def read_cache(self, cache: Path, start_sample: int, count: int) -> np.ndarray: ...
 
-    def plan(self, cache: Path) -> list[tuple[int, int]]:
-        """Segments as (start, count) that cover the cache, found without loading all of it."""
+    def length(self, cache: Path) -> int:
+        """In samples."""
+        ...
+
+    def plan(self, cache: Path, start: int, count: int) -> list[tuple[int, int]]:
+        """Segments as (start, count) that cover this stretch, without loading all of it."""
+        ...
+
+
+class Diarizer(Protocol):
+    def turns(
+        self,
+        read: Callable[[int, int], np.ndarray],
+        total: int,
+        people: int = 0,
+        progress: Callable[[float], bool] = lambda share: True,
+    ) -> list[Turn] | None:
+        """Who speaks when. `read(start, count)` gives samples; `people` is 0 when unknown;
+
+        None when `progress` answered that the user stopped the work.
+        """
         ...
 
 

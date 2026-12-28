@@ -14,10 +14,11 @@ import psutil
 
 from . import registry
 from .config import AsrProfile, Config
-from .contracts import SAMPLE_RATE, EngineError, TextSpan
+from .contracts import SAMPLE_RATE, EngineError, MediaEngine, TextSpan, Turn
 from .service import sha256
 from .text import group_spans
 
+_SHARD = 6 * SAMPLE_RATE // 10  # an uncertain voice shorter than this is no turn of its own
 Segment = tuple[int, int, int]  # sequence, first sample, sample count
 
 
@@ -30,16 +31,19 @@ class Job:
     cache: Path
     part_minutes: int
     pending: list[tuple[int, list[Segment]]] | None  # None: not planned yet
+    people: int | None = None  # None: do not tell voices apart; 0: count them
 
 
 @dataclass(frozen=True)
 class Stage:
-    name: str  # audio, model, speech
+    name: str  # audio, speakers, model, speech
+    share: float | None = None  # how much is done, when that is known
 
 
 @dataclass(frozen=True)
 class PartsPlanned:
     parts: list[list[tuple[int, int]]]
+    who: dict[int, tuple[int, bool]]  # first sample of a segment: speaker, whether certain
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,28 @@ def make_parts(segments: list[tuple[int, int]], minutes: int) -> list[list[tuple
     return parts
 
 
+def one_voice_each(turns: list[Turn], total: int) -> list[Turn]:
+    """Stretches that cover the recording, each with one speaker, cut in the pauses between."""
+    stretches: list[Turn] = []
+    for turn in turns:
+        if stretches and stretches[-1].speaker == turn.speaker:
+            last = stretches[-1]
+            longer = turn if turn.end - turn.start > last.end - last.start else last
+            stretches[-1] = Turn(last.start, max(last.end, turn.end), turn.speaker, longer.sure)
+        elif turn.sure or turn.end - turn.start >= _SHARD or not stretches:
+            stretches.append(turn)
+    if not stretches:
+        return []
+    edges = [0]
+    edges += [(a.end + b.start) // 2 for a, b in zip(stretches, stretches[1:], strict=False)]
+    edges.append(total)
+    return [
+        Turn(start, end, turn.speaker, turn.sure)
+        for turn, start, end in zip(stretches, edges[:-1], edges[1:], strict=True)
+        if end > start
+    ]
+
+
 def ensure_cache(config: Config, source: Path, digest: str, cache: Path, denoise: bool) -> None:
     if cache.exists():
         return
@@ -117,16 +143,54 @@ def main(connection: Connection, stop: Event, job: Job) -> None:
     connection.close()
 
 
+def _plan(connection: Connection, stop: Event, job: Job, media: MediaEngine) -> PartsPlanned | None:
+    """The segments to transcribe; None when the user stopped the work."""
+    total = media.length(job.cache)
+    if not total:
+        raise EngineError("MEDIA_UNREADABLE")
+    stretches = [Turn(0, total, 0)]
+    if job.people is not None:
+
+        def progress(share: float) -> bool:
+            connection.send(Stage("speakers", share))
+            return not stop.is_set()
+
+        connection.send(Stage("speakers", 0.0))
+        try:
+            diarizer = registry.create_diarizer(job.config)
+        except EngineError:
+            raise
+        except Exception as error:
+            raise EngineError("MODEL_LOAD") from error
+        turns = diarizer.turns(
+            lambda start, count: media.read_cache(job.cache, start, count),
+            total,
+            job.people,
+            progress,
+        )
+        if turns is None:
+            return None
+        stretches = one_voice_each(turns, total) or stretches
+    segments, who = [], {}
+    for stretch in stretches:
+        cuts = media.plan(job.cache, stretch.start, stretch.end - stretch.start)
+        segments += cuts
+        if job.people is not None:
+            who |= {start: (stretch.speaker, stretch.sure) for start, _ in cuts}
+    return PartsPlanned(make_parts(segments, job.part_minutes), who)
+
+
 def _work(connection: Connection, stop: Event, job: Job) -> None:
     connection.send(Stage("audio"))
     ensure_cache(job.config, job.source, job.source_sha256, job.cache, job.config.audio.denoise)
     media = registry.create_media(job.config)
     pending = job.pending
     if pending is None:
-        parts = make_parts(media.plan(job.cache), job.part_minutes)
-        if not parts:
-            raise EngineError("MEDIA_UNREADABLE")
-        connection.send(PartsPlanned(parts))
+        planned = _plan(connection, stop, job, media)
+        if planned is None:
+            return
+        connection.send(planned)
+        parts = planned.parts
         pending = [
             (seq, [(i, start, count) for i, (start, count) in enumerate(part)])
             for seq, part in enumerate(parts)

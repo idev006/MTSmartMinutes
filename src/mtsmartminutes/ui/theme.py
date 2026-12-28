@@ -31,6 +31,7 @@ ICONS = {
     "pause": "\ue769",
     "back": "\ueb9e",
     "repeat": "\ue8ed",
+    "people": "\ue716",
     "audio": "\ue8d6",
 }
 
@@ -52,6 +53,7 @@ class Theme:
     bad: str
     accent: str
     on_accent: str
+    people: tuple[str, ...]  # one colour for each speaker, always beside a letter or a name
 
 
 _LIGHT = {
@@ -67,6 +69,16 @@ _LIGHT = {
     "warn": "#8a5200",
     "warn_back": "#fdeecf",
     "bad": "#b3261e",
+    "people": (
+        "#0b62c4",
+        "#a84300",
+        "#1d7038",
+        "#9c2788",
+        "#00697a",
+        "#6b4fc9",
+        "#7a5300",
+        "#4f5b66",
+    ),
 }
 _DARK = {
     "window": "#1b1d21",
@@ -81,6 +93,16 @@ _DARK = {
     "warn": "#f2c46d",
     "warn_back": "#463617",
     "bad": "#ff9b92",
+    "people": (
+        "#7db8ff",
+        "#ffb077",
+        "#84d79b",
+        "#f09be0",
+        "#5fd0d8",
+        "#b9a6ff",
+        "#e8c26a",
+        "#b8c2cc",
+    ),
 }
 
 
@@ -226,6 +248,10 @@ QMenu::item:selected {{ background: {t.hover}; color: {t.text}; }}
 QListWidget {{ background: transparent; border: none; outline: none; }}
 QTextEdit {{ background: {t.window}; border: none; color: {t.text};
     selection-background-color: {t.accent}; selection-color: {t.on_accent}; }}
+QLineEdit {{ background: {t.page}; border: 1px solid {t.line}; border-radius: 6px;
+    padding: 6px 10px; min-height: 22px; selection-background-color: {t.accent};
+    selection-color: {t.on_accent}; }}
+QLineEdit:focus {{ border-color: {t.accent}; }}
 QComboBox, QSpinBox {{ background: {t.page}; border: 1px solid {t.line};
     border-radius: 6px; padding: 5px 8px; min-height: 20px; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}

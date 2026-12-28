@@ -14,6 +14,8 @@ dependencies = [
     "pythaiasr==2.6.2",
     "rapidfuzz",
     "sentencepiece",
+    "onnxruntime",
+    "sherpa-onnx==2.0.4",
 ]
 
 [project.optional-dependencies]
@@ -57,7 +59,7 @@ forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.cli", "mtsmartmin
 [[tool.importlinter.contracts]]
 name = "Sub engines do not call each other"
 type = "independence"
-modules = ["mtsmartminutes.engines.asr", "mtsmartminutes.engines.media", "mtsmartminutes.engines.export"]
+modules = ["mtsmartminutes.engines.asr", "mtsmartminutes.engines.media", "mtsmartminutes.engines.diarization", "mtsmartminutes.engines.export"]
 
 [[tool.importlinter.contracts]]
 name = "The desktop shell uses Core only"

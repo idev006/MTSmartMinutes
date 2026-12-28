@@ -31,3 +31,8 @@ options = { timestamps = false, num_beams = 1 }
 [asr.profiles.visai]
 adapter = "pythaiasr"
 model = "visai_openspeech_offline_int8"
+
+[diarization]            # who speaks when; files are below data_dir/models
+adapter = "sherpa"
+segmentation = "diarization/segmentation/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+embedding = "diarization/embedding/wespeaker_en_voxceleb_CAM++.onnx"
