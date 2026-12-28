@@ -206,7 +206,7 @@ class MainWindow(QMainWindow):
         self.look = self._settings_menu()
 
         self.title = Title(objectName="title")
-        self.title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.title.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.title.clicked.connect(self._open_list)
         self.more = self._button("", "down", self._open_list, "เปลี่ยนการประชุม หรือเปิดไฟล์ใหม่")
         self.stage, self.count = QLabel(), QLabel(objectName="muted")
