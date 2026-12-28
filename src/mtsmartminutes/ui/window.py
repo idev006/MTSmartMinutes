@@ -8,9 +8,11 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -19,15 +21,18 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
+    QSlider,
     QSpinBox,
     QSplitter,
-    QToolBar,
+    QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -35,9 +40,11 @@ from PySide6.QtWidgets import (
 from mtsmartminutes.core.contracts import EngineError, Run, Sentence
 from mtsmartminutes.core.jobs import CoreEngine, RunChanged, SentencesAdded, StageChanged
 
+from .cards import CardList
 from .editor import TranscriptEditor
 from .messages import PARTS, STAGES, STATES, error_text, short_time
 from .player import SPEEDS, Player
+from .theme import SCHEMES, THEMES, Theme, icon, make_theme, palette, style_sheet, windows_accent
 
 FILES = "เสียงหรือวิดีโอ (*.mp3 *.wav *.m4a *.mp4 *.mkv)"
 SUFFIXES = {".mp3", ".wav", ".m4a", ".mp4", ".mkv"}
@@ -64,16 +71,25 @@ class StartDialog(QDialog):
         self.minutes = QSpinBox(minimum=1, maximum=60, value=core.config.audio.part_minutes)
         self.minutes.setSuffix(" นาที")
         form = QFormLayout(self)
+        form.setContentsMargins(24, 20, 24, 20)
+        form.setHorizontalSpacing(20)
+        form.setVerticalSpacing(12)
         form.addRow("ไฟล์", QLabel(name))
         form.addRow("โมเดล", self.profile)
         form.addRow("แบ่งช่วงละ", self.minutes)
         note = QLabel("เสียงไม่ออกจากเครื่องนี้ ระหว่างถอดยังตรวจแก้ส่วนที่เสร็จแล้วได้")
+        note.setObjectName("muted")
         form.addRow(note)
         buttons = QDialogButtonBox()
         ok = QDialogButtonBox.ButtonRole.AcceptRole
-        buttons.addButton("เริ่มถอดเสียง", ok).clicked.connect(self.accept)
+        start = buttons.addButton("เริ่มถอดเสียง", ok)
+        start.setObjectName("primary")
+        start.setDefault(True)
+        start.clicked.connect(self.accept)
         cancel = QDialogButtonBox.ButtonRole.RejectRole
-        buttons.addButton("ยกเลิก", cancel).clicked.connect(self.reject)
+        stop = buttons.addButton("ยกเลิก", cancel)
+        stop.setObjectName("outline")
+        stop.clicked.connect(self.reject)
         form.addRow(buttons)
 
 
@@ -88,6 +104,14 @@ class MainWindow(QMainWindow):
         self._epoch = 0  # grows with every edit, so that older answers are not shown
         self._starts: list[int] = []
         self._speech_began: tuple[float, float] | None = None
+        path = Path(self.core.config.app.data_dir) / "ui.ini"
+        self._memory = QSettings(str(path), QSettings.Format.IniFormat)
+        remembered = str(self._memory.value("theme", self.core.config.ui.theme))
+        self._theme_name = remembered if remembered in THEMES else "system"
+        hints = QApplication.styleHints()
+        hints.setColorScheme(SCHEMES[self._theme_name])
+        hints.colorSchemeChanged.connect(self.look_changed)
+        self.theme = self._current_theme()
         self.setWindowTitle("MTSmartMinutes")
         self.resize(1280, 820)
         self.setAcceptDrops(True)
@@ -97,78 +121,107 @@ class MainWindow(QMainWindow):
     # Layout
 
     def _build(self) -> None:
-        self.editor = TranscriptEditor()
+        self.editor = TranscriptEditor(self.theme)
         self.player = Player()
-        bar = QToolBar(movable=False)
-        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
-        self.addToolBar(bar)
+        self._icons: list[tuple[QAbstractButton, str, str]] = []
+        self.open = self._button("เปิดไฟล์เสียง", "open", self.open_file, "Ctrl+O", "primary")
+        self.work = self._button("เริ่มถอดเสียง", "start", self._toggle_work, "", "outline")
+        self.undo = self._button(
+            "", "undo", lambda: self._history(self.core.undo), "ย้อนกลับ (Ctrl+Z)"
+        )
+        self.redo = self._button("", "redo", lambda: self._history(self.core.redo), "ทำซ้ำ (Ctrl+Y)")
+        self.next = self._button("ไปจุดที่ต้องตรวจ", "next", self.go_next)
+        self.export = self._button("ส่งออก", "export", self.export_text, "ส่งออกเป็น txt")
+        self.look = self._theme_menu()
 
-        def action(text: str, use: Callable, tip: str = "") -> QAction:
-            item = QAction(text, self)
-            item.triggered.connect(lambda: use())
-            item.setToolTip(tip or text)
-            bar.addAction(item)
-            return item
+        self.title, self.stage, self.count = QLabel(), QLabel(), QLabel()
+        self.title.setObjectName("title")
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.stage.setObjectName("muted")
+        self.bar = QProgressBar(textVisible=False)
+        self.bar.setFixedWidth(180)
+        state = QHBoxLayout()
+        state.setSpacing(12)
+        state.addWidget(self.stage)
+        state.addWidget(self.bar)
+        state.addStretch()
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(self.title)
+        names.addLayout(state)
+        top = QWidget(objectName="top")
+        row = QHBoxLayout(top)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.addWidget(self.open)
+        row.addWidget(self.work)
+        row.addSpacing(12)
+        row.addLayout(names, 1)
+        for widget in (self.undo, self.redo, self.next, self.export, self.look):
+            row.addWidget(widget)
 
-        action("เปิดไฟล์เสียง", self.open_file)
-        self.work = action("เริ่มถอดเสียง", self._toggle_work)
-        bar.addSeparator()
-        self.undo = action("ย้อนกลับ", lambda: self._history(self.core.undo), "Ctrl+Z")
-        self.redo = action("ทำซ้ำ", lambda: self._history(self.core.redo), "Ctrl+Y")
-        self.next = action("ไปจุดที่ต้องตรวจ", self.go_next)
-        bar.addSeparator()
-        self.export = action("ส่งออก txt", self.export_text)
-
-        self.meetings = QListWidget()
+        self.meetings, self.parts = CardList("การประชุม"), CardList("ช่วงงาน")
         self.meetings.currentItemChanged.connect(self._on_meeting)
-        self.parts = QListWidget()
         self.parts.itemClicked.connect(self._go_to_part)
-        side = QWidget()
+        self.parts.setSelectionMode(CardList.SelectionMode.NoSelection)
+        side = QWidget(objectName="side")
         column = QVBoxLayout(side)
-        for title, widget in (("การประชุม", self.meetings), ("ช่วงงาน", self.parts)):
-            column.addWidget(QLabel(title))
-            column.addWidget(widget)
+        column.setContentsMargins(8, 4, 8, 8)
+        column.setSpacing(2)
+        for heading, widget, share in (("การประชุม", self.meetings, 2), ("ช่วงงาน", self.parts, 3)):
+            column.addWidget(QLabel(heading, objectName="heading"))
+            column.addWidget(widget, share)
 
-        self.notice = QLabel()
-        self.notice.setWordWrap(True)
-        self.notice.setContentsMargins(12, 8, 12, 8)
-        self.notice.setStyleSheet("background:#fbeed6; color:#7d4a08")
-        self.play = QPushButton("เล่น (F8)")
-        self.play.clicked.connect(self.toggle_play)
-        back = QPushButton("ย้อน 3 วินาที (F7)")
-        back.clicked.connect(self.go_back)
-        repeat = QPushButton("ฟังประโยคนี้ซ้ำ (F9)")
-        repeat.clicked.connect(self.repeat)
-        speed = QComboBox()
+        self.notice = QLabel(objectName="notice", wordWrap=True)
+        controls = QWidget(objectName="controls")
+        line = QHBoxLayout(controls)
+        line.setContentsMargins(16, 8, 16, 8)
+        self.back = self._button("3 วิ", "back", self.go_back, "ย้อน 3 วินาที (F7)")
+        self.play = self._button("", "play", self.toggle_play, "เล่นหรือหยุด (F8)", "play")
+        self.play.setFixedSize(40, 40)
+        self.repeat_button = self._button("ฟังซ้ำ", "repeat", self.repeat, "ฟังประโยคนี้ซ้ำ (F9)")
+        self.where = QLabel("00:00")
+        self.slider = QSlider(Qt.Orientation.Horizontal, accessibleName="ตำแหน่งเสียง")
+        self.slider.sliderMoved.connect(self.player.seek)
+        self.total = QLabel("00:00", objectName="muted")
+        speed = QComboBox(accessibleName="ความเร็วเสียง")
         speed.addItems([f"{s:g}×" for s in SPEEDS])
         speed.currentIndexChanged.connect(lambda i: self.player.set_speed(SPEEDS[i]))
         self.pause_box = QCheckBox("หยุดเสียงเมื่อพิมพ์")
         self.pause_box.setChecked(self.core.config.ui.pause_on_typing)
-        self.where = QLabel()
-        controls = QHBoxLayout()
-        for widget in (self.play, back, repeat, speed, self.pause_box, self.where):
+        for widget in (self.back, self.play, self.repeat_button, self.where):
+            line.addWidget(widget)
+        line.addWidget(self.slider, 1)
+        for widget in (self.total, speed, self.pause_box):
+            line.addWidget(widget)
+        for widget in controls.findChildren(QWidget):
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the cursor stays in the text
-            controls.addWidget(widget)
-        controls.addStretch()
-        self.play_controls = (self.play, back, repeat)
+        self.play_controls = (self.play, self.back, self.repeat_button, self.slider)
 
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._welcome())
+        self.pages.addWidget(self.editor)
         centre = QWidget()
         page = QVBoxLayout(centre)
-        page.setContentsMargins(0, 0, 0, 8)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
         page.addWidget(self.notice)
-        page.addWidget(self.editor, 1)
-        page.addLayout(controls)
-        split = QSplitter()
+        page.addWidget(self.pages, 1)
+        page.addWidget(controls)
+        split = QSplitter(handleWidth=1, childrenCollapsible=False)
         split.addWidget(side)
         split.addWidget(centre)
         split.setStretchFactor(1, 1)
-        split.setSizes([270, 1010])
-        self.setCentralWidget(split)
-        self.stage, self.bar, self.count = QLabel(), QProgressBar(), QLabel()
-        self.bar.setMaximumWidth(260)
-        self.statusBar().addWidget(self.stage)
-        self.statusBar().addWidget(self.bar)
+        split.setSizes([280, 1080])
+        whole = QWidget()
+        rows = QVBoxLayout(whole)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(0)
+        rows.addWidget(top)
+        rows.addWidget(split, 1)
+        self.setCentralWidget(whole)
         self.statusBar().addPermanentWidget(self.count)
+        self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().setContentsMargins(10, 0, 10, 0)
 
         for key, use in (
             ("F7", self.go_back),
@@ -183,15 +236,83 @@ class MainWindow(QMainWindow):
         editor.play.connect(self._play_sentence)
         editor.typing.connect(self._on_typing)
         editor.current_changed.connect(self._on_current)
-        editor.undo_wanted.connect(self.undo.trigger)
-        editor.redo_wanted.connect(self.redo.trigger)
+        editor.undo_wanted.connect(self.undo.click)
+        editor.redo_wanted.connect(self.redo.click)
         editor.next_wanted.connect(self.accept_and_next)
         editor.refused.connect(self.say)
         self.player.moved.connect(self._on_moved)
-        self.player.state_changed.connect(
-            lambda on: self.play.setText("หยุด (F8)" if on else "เล่น (F8)")
-        )
+        self.player.state_changed.connect(self._on_playing)
+        self.look_changed()
         self._show_run()
+
+    def _button(self, text: str, icon_name: str, use: Callable, tip="", kind="") -> QPushButton:
+        button = QPushButton(
+            f" {text}" if text else "", toolTip=tip, objectName=kind, accessibleName=text or tip
+        )
+        button.clicked.connect(lambda: use())
+        button.setIconSize(QSize(18, 18))
+        self._icons.append(
+            (button, icon_name, "on_accent" if kind in ("primary", "play") else "text")
+        )
+        return button
+
+    def _welcome(self) -> QWidget:
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.addStretch()
+        self.welcome_icon = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.welcome_title = QLabel(objectName="title", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.welcome_text = QLabel(objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
+        for label in (self.welcome_icon, self.welcome_title, self.welcome_text):
+            column.addWidget(label)
+        column.addStretch()
+        return page
+
+    def _theme_menu(self) -> QToolButton:
+        button = QToolButton(toolTip="ธีมหน้าจอ", accessibleName="ธีมหน้าจอ")
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        button.setIconSize(QSize(18, 18))
+        menu, group = QMenu(button), QActionGroup(self)
+        for name, label in THEMES.items():
+            choice = menu.addAction(label)
+            choice.setCheckable(True)
+            choice.setChecked(name == self._theme_name)
+            choice.triggered.connect(lambda _=False, name=name: self.choose_theme(name))
+            group.addAction(choice)
+        button.setMenu(menu)
+        self._icons.append((button, "theme", "text"))
+        return button
+
+    # Appearance
+
+    def choose_theme(self, name: str) -> None:
+        """Remembered for this computer, on top of the default in the settings."""
+        self._theme_name = name
+        self._memory.setValue("theme", name)
+        QApplication.styleHints().setColorScheme(SCHEMES[name])
+        self.look_changed()
+
+    def _current_theme(self) -> Theme:
+        dark = self._theme_name == "dark"
+        if self._theme_name == "system":
+            dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        return make_theme(dark, windows_accent())
+
+    def look_changed(self, *_) -> None:
+        theme = self.theme = self._current_theme()
+        QApplication.setPalette(palette(theme))
+        self.setStyleSheet(style_sheet(theme))
+        for button, name, color in self._icons:
+            button.setIcon(icon(name, getattr(theme, color), theme.muted))
+        self.welcome_icon.setPixmap(icon("audio", theme.accent, theme.muted, 56).pixmap(56, 56))
+        self.editor.set_theme(theme)
+        for cards in (self.meetings, self.parts):
+            cards.theme = theme
+            cards.viewport().update()
+        self._on_playing(self.player.playing)
+
+    def _on_playing(self, on: bool) -> None:
+        self.play.setIcon(icon("pause" if on else "play", self.theme.on_accent, self.theme.muted))
 
     # Talking to Core
 
@@ -281,9 +402,10 @@ class MainWindow(QMainWindow):
         self.meetings.blockSignals(True)
         self.meetings.clear()
         for meeting in meetings:
-            item = QListWidgetItem(f"{meeting.title}\n{STATES[meeting.state]}")
-            item.setData(Qt.ItemDataRole.UserRole, meeting)
-            self.meetings.addItem(item)
+            tone = {"completed": "good", "failed": "bad", "running": "accent"}
+            item = self.meetings.add(
+                meeting.title, STATES[meeting.state], meeting, tone.get(meeting.state, "muted")
+            )
             if meeting.id == select:
                 self.meetings.setCurrentItem(item)
         self.meetings.blockSignals(False)
@@ -321,6 +443,7 @@ class MainWindow(QMainWindow):
 
     def _show_run(self) -> None:
         run, rows = self.run, self.editor.rows
+        scroll = self.parts.verticalScrollBar().value()
         self.parts.clear()
         for part in run.parts if run else ():
             state = PARTS[part.state]
@@ -330,11 +453,15 @@ class MainWindow(QMainWindow):
             if own:
                 state += f" · ตรวจแล้ว {sum(not r.needs_review for r in own)}/{len(own)}"
             span = f"{short_time(part.start_ms)} – {short_time(part.end_ms)}"
-            item = QListWidgetItem(f"{span}\n{state}")
-            item.setData(Qt.ItemDataRole.UserRole, part.seq)
-            if part.state == "failed":
-                item.setForeground(Qt.GlobalColor.darkRed)
-            self.parts.addItem(item)
+            tone = {"failed": "bad", "running": "accent"}.get(part.state, "muted")
+            running = part.progress if 0 < part.progress < 1 else None
+            self.parts.add(span, state, part.seq, tone, running)
+        self.parts.verticalScrollBar().setValue(scroll)
+        self.title.setText(run.title if run else "MTSmartMinutes")
+        length = run.parts[-1].end_ms if run and run.parts else 0
+        self.slider.setMaximum(length)
+        self.total.setText(short_time(length))
+        self.pages.setCurrentIndex(1 if rows else 0)
         busy = bool(run) and run.state in ("queued", "running")
         self.bar.setVisible(busy)
         self.bar.setRange(0, 1000 if run and run.parts else 0)
@@ -346,7 +473,11 @@ class MainWindow(QMainWindow):
             left = (time.monotonic() - began) * (1 - run.progress) / (run.progress - before)
             self.stage.setText(f"กำลังถอดเสียง เหลืออีกราว {max(1, round(left / 60))} นาที")
         labels = {None: "เริ่มถอดเสียง", "queued": "หยุดถอด", "running": "หยุดถอด"}
-        self.work.setText(labels.get(run.state if run else None, "ทำต่อ"))
+        self.work.setText(" " + labels.get(run.state if run else None, "ทำต่อ"))
+        working = bool(run) and run.state in ("queued", "running")
+        name = "stop" if working else "start"
+        self.work.setIcon(icon(name, self.theme.text, self.theme.muted))
+        self.work.setVisible(self._meeting is not None and not (run and run.state == "completed"))
         self.work.setEnabled(self._meeting is not None and not (run and run.state == "completed"))
         for item in (self.undo, self.redo, self.next, self.export):
             item.setEnabled(bool(rows))
@@ -358,16 +489,21 @@ class MainWindow(QMainWindow):
 
     def _show_notice(self) -> None:
         run, text = self.run, ""
+        title, more = "กำลังเตรียมข้อความ", "ประโยคแรกจะแสดงที่นี่เมื่อถอดเสียงเสร็จหนึ่งช่วงสั้น"
         if self._meeting is None:
-            text = 'เริ่มใช้งาน: กด "เปิดไฟล์เสียง" หรือลากไฟล์มาวางในหน้าต่างนี้'
+            title, more = "ลากไฟล์ประชุมมาวางที่นี่", 'หรือกด "เปิดไฟล์เสียง" ด้านบน · mp3 wav m4a mp4 mkv'
         elif run is None:
-            text = 'ยังไม่ได้ถอดเสียงไฟล์นี้ กด "เริ่มถอดเสียง"'
+            title, more = "ยังไม่ได้ถอดเสียงไฟล์นี้", 'กด "เริ่มถอดเสียง" ด้านบน'
         elif run.state in ("failed", "incomplete") and run.error_code:
             text = error_text(run.error_code)
         elif run.state == "incomplete":
             text = 'มีช่วงที่ถอดไม่สำเร็จ กด "ทำต่อ" เพื่อถอดเฉพาะส่วนที่ขาด'
         elif run.state in ("cancelled", "interrupted"):
             text = 'งานนี้ยังถอดไม่ครบ กด "ทำต่อ" เพื่อถอดจากจุดที่ค้าง'
+        if run and run.state not in ("queued", "running"):
+            title, more = "ยังไม่มีข้อความ", ""
+        self.welcome_title.setText(title)
+        self.welcome_text.setText(more)
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
 
@@ -504,7 +640,10 @@ class MainWindow(QMainWindow):
         self.editor.set_playing(row.id)
         inside = max(0, position - row.start_ms) / 1000
         length = (row.end_ms - row.start_ms) / 1000
-        self.where.setText(f"{short_time(position)} · {inside:.0f} จาก {length:.0f} วินาที")
+        self.where.setText(short_time(position))
+        self.where.setToolTip(f"วินาทีที่ {inside:.0f} จาก {length:.0f} ของประโยค")
+        if not self.slider.isSliderDown():
+            self.slider.setValue(position)
         if self.player.playing and not self.editor.hasFocus() and row.id != self.editor.current:
             self.editor.select_only(row.id)
 

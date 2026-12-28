@@ -37,7 +37,12 @@ class AudioConfig:
 
 @dataclass(frozen=True)
 class UiConfig:
+    theme: str
     pause_on_typing: bool
+
+    def __post_init__(self) -> None:
+        if self.theme not in ("system", "light", "dark"):
+            raise ConfigError("ui.theme must be system, light or dark")
 
 
 @dataclass(frozen=True)

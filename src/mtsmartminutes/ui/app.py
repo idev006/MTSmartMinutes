@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QLocale
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mtsmartminutes.core.config import ConfigError, load_config
@@ -25,7 +25,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("MTSmartMinutes")
     app.setStyle("Fusion")
-    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    QLocale.setDefault(QLocale(QLocale.Language.English))  # numbers always use the digits 0-9
     sys.excepthook = _log_crash
     try:
         config = load_config()

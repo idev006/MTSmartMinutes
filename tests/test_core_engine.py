@@ -189,3 +189,10 @@ def test_newer_database_is_left_alone(tmp_path):
     with pytest.raises(EngineError, match="DB_NEWER"):
         Store(path)
     assert path.read_bytes() == before
+
+
+def test_thai_digits_become_arabic_everywhere(tmp_path):
+    store = Store(tmp_path / "mtsm.db")
+    store.add_meeting(tmp_path / "ครั้งที่ ๑๒.wav", "x")
+    assert [m.title for m in store.meetings()] == ["ครั้งที่ 12"]
+    store.close()

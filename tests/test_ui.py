@@ -7,13 +7,14 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QInputMethodEvent, QTextCursor
+from PySide6.QtGui import QColor, QInputMethodEvent, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from mtsmartminutes.core.config import parse_config
 from mtsmartminutes.core.jobs import CoreEngine
 from mtsmartminutes.ui.editor import TranscriptEditor
+from mtsmartminutes.ui.theme import contrast, make_theme
 from mtsmartminutes.ui.window import MainWindow, StartDialog
 
 
@@ -142,10 +143,10 @@ def test_stop_and_continue_from_the_window(open_window, wav, monkeypatch):
     window = open_window(delay=0.25)
     transcribe(window, wav, monkeypatch)
     until(lambda: window.editor.rows)
-    window.work.trigger()
+    window.work.click()
     until(lambda: window.run.state == "cancelled")
-    assert window.work.text() == "ทำต่อ" and window.notice.isVisible()
-    window.work.trigger()
+    assert window.work.text().strip() == "ทำต่อ" and window.notice.isVisible()
+    window.work.click()
     until(lambda: completed(window))
     assert not window.work.isEnabled()
 
@@ -178,7 +179,7 @@ def test_unreadable_file_is_explained(open_window, tmp_path):
 def editor(app):
     from mtsmartminutes.core.contracts import Sentence
 
-    editor = TranscriptEditor()
+    editor = TranscriptEditor(make_theme(False, QColor("#0067c0")))
     texts = ["หนึ่งสอง", "สามสี่", "ห้าหก"]
     editor.show_rows(
         [
@@ -229,8 +230,8 @@ def test_margin_clicks_reach_the_right_sentence(editor):
     QApplication.processEvents()
     for index, (row, box) in enumerate(list(editor._visible())):
         editor._click_time(QPointF(5, box.top() + 5))
-        editor._click_mark(QPointF(5, box.top() + 5))
-        editor._click_mark(QPointF(5, box.top() + 30))
+        editor._click_mark(QPointF(30, box.top() + 10))
+        editor._click_mark(QPointF(140, box.top() + 10))
         assert played[-1] == row.id == index + 5
         assert marks[-2:] == [(row.id, True, False), (row.id, False, True)]
 
@@ -246,3 +247,28 @@ def test_new_rows_keep_the_cursor_at_the_end_of_the_text(editor):
     cursor = editor.textCursor()
     cursor.movePosition(QTextCursor.MoveOperation.End)
     assert cursor.block().userState() == 99
+
+
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("accent", ["#0067c0", "#ffb900", "#e81123", "#ffffff", "#000000"])
+def test_text_is_readable_with_any_windows_accent(dark, accent):
+    theme = make_theme(dark, QColor(accent))
+    pairs = [(theme.on_accent, theme.accent), (theme.accent, theme.page)]
+    pairs += [(theme.good, theme.good_back), (theme.warn, theme.warn_back)]
+    surfaces = (theme.window, theme.panel, theme.page, theme.row, theme.hover)
+    pairs += [(ink, back) for ink in (theme.text, theme.muted) for back in surfaces]
+    assert {pair: contrast(*pair) for pair in pairs if contrast(*pair) < 4.5} == {}
+
+
+def test_theme_choice_is_remembered(open_window):
+    window = open_window()
+    assert window._theme_name == "system"
+    window.choose_theme("dark")
+    dark = window.theme.page
+    window.choose_theme("light")
+    assert window.theme.page != dark
+    window.choose_theme("dark")
+    window.close()
+    window = open_window()
+    assert window._theme_name == "dark" and window.theme.page == dark
+    window.choose_theme("system")

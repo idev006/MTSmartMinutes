@@ -14,7 +14,6 @@ from PySide6.QtGui import (
     QPainter,
     QTextBlockFormat,
     QTextCursor,
-    QTextFormat,
     QTextOption,
 )
 from PySide6.QtWidgets import QTextEdit, QWidget
@@ -22,11 +21,12 @@ from PySide6.QtWidgets import QTextEdit, QWidget
 from mtsmartminutes.core.contracts import Sentence
 
 from .messages import short_time
+from .theme import FONT, Theme
 
-LEFT, RIGHT = 84, 150
+LEFT, RIGHT = 92, 232  # least room for the time and the two marks
+TEXT_WIDTH = 820  # longer lines are hard to read
+_PILLS = ((14, 96), (116, 92))  # left edge and width of each mark
 SAVE_AFTER_MS = 1000
-ACCENT, MUTED = QColor("#185fa5"), QColor("#5d6570")
-GREEN, AMBER = QColor("#2f6b12"), QColor("#7d4a08")
 _EDIT_KEYS = (QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Paste)
 
 
@@ -38,7 +38,7 @@ class _Gutter(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(event.rect(), Qt.GlobalColor.white)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._paint(painter)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -57,8 +57,10 @@ class TranscriptEditor(QTextEdit):
     next_wanted = Signal()
     refused = Signal(str)
 
-    def __init__(self) -> None:
+    def __init__(self, theme: Theme) -> None:
         super().__init__()
+        self._theme = theme
+        self._side = LEFT
         self._rows: list[Sentence] = []
         self._index: dict[int, int] = {}
         self._loading = False
@@ -69,9 +71,10 @@ class TranscriptEditor(QTextEdit):
         self.setAcceptRichText(False)
         self.setAcceptDrops(False)
         self.viewport().setAcceptDrops(False)
-        font = QFont("Leelawadee UI", 13)
-        self.setFont(font)
-        self.document().setDocumentMargin(10)
+        font = QFont(FONT, 13)
+        self.document().setDefaultFont(font)
+        self.document().setDocumentMargin(16)
+        self.setAccessibleName("ข้อความถอดเสียง")
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.document().setDefaultTextOption(option)
@@ -84,6 +87,10 @@ class TranscriptEditor(QTextEdit):
         self.cursorPositionChanged.connect(self._on_cursor)
         self.verticalScrollBar().valueChanged.connect(self._refresh)
         self.document().documentLayout().update.connect(self._refresh)
+
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        self._refresh()
 
     # Content
 
@@ -214,14 +221,6 @@ class TranscriptEditor(QTextEdit):
         if sentence != self._current:
             self._current = sentence
             self.current_changed.emit(sentence)
-        selection = QTextEdit.ExtraSelection()
-        selection.format.setBackground(QColor("#eef4fb"))
-        selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
-        selection.cursor = QTextCursor(self.textCursor().block())
-        selection.cursor.movePosition(
-            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-        )
-        self.setExtraSelections([selection] if sentence else [])
         self._refresh()
 
     # Keys: everything that would join or split sentences is refused
@@ -282,11 +281,34 @@ class TranscriptEditor(QTextEdit):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         area = self.contentsRect()
-        self._left.setGeometry(area.left(), area.top(), LEFT, area.height())
-        right = self.viewport().geometry().right() + 1
-        self._right.setGeometry(right, area.top(), RIGHT, area.height())
+        bar = self.verticalScrollBar()
+        room = area.width() - (bar.width() if bar.isVisible() else 0)
+        spare = max(0, room - LEFT - RIGHT - TEXT_WIDTH)
+        side = LEFT + spare // 2
+        if side != self._side:
+            self._side = side
+            self.setViewportMargins(side, 0, RIGHT + spare - spare // 2, 0)
+        view = self.viewport().geometry()
+        self._left.setGeometry(area.left(), area.top(), view.left() - area.left(), area.height())
+        self._right.setGeometry(
+            view.right() + 1, area.top(), area.left() + room - view.right() - 1, area.height()
+        )
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self.viewport())
+        self._paint_current(painter, self.viewport().width())
+        painter.end()
+        super().paintEvent(event)
+
+    def _paint_current(self, painter: QPainter, width: int, left: int = 0) -> None:
+        """One quiet band behind the current sentence, across the text and both margins."""
+        for row, box in self._visible():
+            if row.id == self._current:
+                band = QRectF(left, box.top() - 8, width - left, box.height())
+                painter.fillRect(band, QColor(self._theme.row))
 
     def _refresh(self, *_) -> None:
+        self.viewport().update()
         self._left.update()
         self._right.update()
 
@@ -303,33 +325,43 @@ class TranscriptEditor(QTextEdit):
             if box.top() > self.viewport().height():
                 return
             row, after = self.row(self._block_id(block)), block.next()
-            # Include the space below, where a one-line sentence keeps its second mark.
+            # The space below belongs to the sentence above it.
             below = layout.blockBoundingRect(after).top() - offset if after.isValid() else 0
-            box.setHeight(max(box.height(), below - box.top(), 46))
+            box.setHeight(max(box.height(), below - box.top()))
             if row:
                 yield row, box
             block = after
 
     def _paint_times(self, painter: QPainter) -> None:
+        width = self._left.width()
+        self._paint_current(painter, width, width - LEFT)
+        painter.setFont(QFont(FONT, 11))
         for row, box in self._visible():
             if row.id == self._playing:
-                painter.fillRect(QRectF(0, box.top(), 4, box.height() - 8), ACCENT)
-            painter.setPen(ACCENT)
+                bar = QRectF(width - LEFT, box.top() - 8, 4, box.height())
+                painter.fillRect(bar, QColor(self._theme.accent))
+            painter.setPen(QColor(self._theme.accent))
             text = ("~" if row.start_estimated else "") + short_time(row.start_ms)
-            painter.drawText(QRectF(12, box.top() + 4, LEFT - 14, 22), text)
+            place = QRectF(width - LEFT, box.top() + 2, LEFT - 10, 26)
+            painter.drawText(place, Qt.AlignmentFlag.AlignRight, text)
 
     def _paint_marks(self, painter: QPainter) -> None:
-        font = QFont(self.font())
-        font.setPointSizeF(10)
-        painter.setFont(font)
+        theme = self._theme
+        self._paint_current(painter, RIGHT)
+        painter.setFont(QFont(FONT, 10))
         for row, box in self._visible():
-            reviewed = row.reviewed and row.id != self._dirty
-            painter.setPen(GREEN if reviewed else MUTED)
-            top = box.top() + 2
-            painter.drawText(QRectF(10, top, RIGHT, 20), "☑ ตรวจแล้ว" if reviewed else "☐ ตรวจแล้ว")
-            painter.setPen(AMBER if row.unsure else MUTED)
-            label = "☑ ไม่แน่ใจ" if row.unsure else "☐ ไม่แน่ใจ"
-            painter.drawText(QRectF(10, top + 20, RIGHT, 20), label)
+            marks = (
+                ("ตรวจแล้ว", row.reviewed and row.id != self._dirty, theme.good, theme.good_back),
+                ("ไม่แน่ใจ", row.unsure, theme.warn, theme.warn_back),
+            )
+            for (left, width), (label, on, color, back) in zip(_PILLS, marks, strict=True):
+                pill = QRectF(left + 0.5, box.top() + 1.5, width, 26)
+                painter.setPen(QColor(color if on else theme.line))
+                painter.setBrush(QColor(back) if on else Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(pill, 13, 13)
+                painter.setPen(QColor(color if on else theme.muted))
+                text = f"✓ {label}" if on else label
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
 
     def _at(self, y: float) -> tuple[Sentence, float] | None:
         for row, box in self._visible():
@@ -344,16 +376,18 @@ class TranscriptEditor(QTextEdit):
 
     def _click_mark(self, point) -> None:
         hit = self._at(point.y())
-        if not hit or hit[1] > 44:
+        x = point.x()
+        mark = next((i for i, (left, wide) in enumerate(_PILLS) if left <= x < left + wide), None)
+        if not hit or mark is None or hit[1] > 32:
             return
         self.flush()
-        row, first = self.row(hit[0].id), hit[1] < 22
+        row, first = self.row(hit[0].id), mark == 0
         reviewed = not row.reviewed if first else row.reviewed
         self.review.emit(row.id, reviewed, row.unsure if first else not row.unsure)
 
 
 def _block_format() -> QTextBlockFormat:
     form = QTextBlockFormat()
-    form.setLineHeight(125, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+    form.setLineHeight(130, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
     form.setBottomMargin(24)
     return form

@@ -13,13 +13,13 @@ _THAI_DIGITS = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
 
 
 def clean(text: str) -> str:
-    """Join a split sara am (U+0E4D U+0E32) so that search finds the word."""
-    return text.replace("\u0e4d\u0e32", "\u0e33").strip()
+    """Join a split sara am (U+0E4D U+0E32) so that search finds the word; use digits 0-9."""
+    return text.replace("\u0e4d\u0e32", "\u0e33").translate(_THAI_DIGITS).strip()
 
 
 def normalize_for_scoring(text: str) -> str:
     """Keep letters, marks and digits only; spacing and punctuation are not scored."""
-    text = clean(unicodedata.normalize("NFC", text)).translate(_THAI_DIGITS).lower()
+    text = clean(unicodedata.normalize("NFC", text)).lower()
     return "".join(c for c in text if unicodedata.category(c)[0] in "LMN")
 
 

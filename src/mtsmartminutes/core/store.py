@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .contracts import SAMPLE_RATE, EngineError, Meeting, Part, Run, Sentence, TextSpan
+from .text import clean
 
 _SCHEMA_1 = """
 CREATE TABLE meeting (
@@ -101,7 +102,7 @@ class Store:
             db.execute(
                 "INSERT INTO meeting (title, source_path, source_sha256) VALUES (?, ?, ?) "
                 "ON CONFLICT (source_sha256) DO UPDATE SET source_path = excluded.source_path",
-                (path.stem, str(path), sha256),
+                (clean(path.stem), str(path), sha256),
             )
         return self._one("SELECT id FROM meeting WHERE source_sha256 = ?", sha256)["id"]
 

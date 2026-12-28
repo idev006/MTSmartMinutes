@@ -27,6 +27,7 @@ def test_empty_reference_is_rejected():
 
 def test_split_sara_am_is_joined():
     assert clean("ท\u0e4d\u0e32") == "ทำ"
+    assert clean("งบ ๑๒๐,๐๐๐ บาท") == "งบ 120,000 บาท"
 
 
 def test_spans_are_grouped_at_pauses_without_losing_text():

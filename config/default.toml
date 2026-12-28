@@ -12,6 +12,7 @@ denoise = false
 part_minutes = 5          # a recording is transcribed in parts of this length (1-60)
 
 [ui]
+theme = "system"         # system (follow Windows), light or dark
 pause_on_typing = true   # stop playback when the user starts to edit
 
 [asr]
