@@ -52,13 +52,20 @@ class PyThaiAsr:
 
 
 def expose_pauses(spans: list[TextSpan]) -> list[TextSpan]:
-    """Paxa gives spans without gaps: a pause is hidden at the start of the next syllable."""
+    """Paxa gives spans without gaps: a pause is hidden at the start of the next syllable,
+
+    or at the end of the last one, because nothing follows it.
+    """
     if not spans:
         return spans
     usual = median(s.end - s.start for s in spans)
-    return [
+    result = [
         replace(s, start=s.end - 2 * usual) if s.end - s.start > 3 * usual else s for s in spans
     ]
+    last = spans[-1]
+    if len(spans) > 1 and last.end - last.start > 3 * usual:
+        result[-1] = replace(last, end=last.start + 2 * usual)
+    return result
 
 
 def create(profile: AsrProfile, model_dir: Path) -> PyThaiAsr:

@@ -75,7 +75,13 @@ def test_downloaded_model_runs_without_network(profile):
 
 
 def test_pause_hidden_in_a_syllable_becomes_a_gap():
-    spans = [TextSpan(0, 0.2, "ก"), TextSpan(0.2, 0.4, "ข"), TextSpan(0.4, 1.6, "ค")]
+    lengths = [0.2, 0.2, 1.2, 0.2, 0.2, 1.0]
+    spans, start = [], 0.0
+    for length in lengths:
+        spans.append(TextSpan(start, start + length, "ก"))
+        start += length
     result = expose_pauses(spans)
-    assert result[:2] == spans[:2]
-    assert (result[2].start, result[2].end, result[2].text) == (pytest.approx(1.2), 1.6, "ค")
+    assert result[2].start == pytest.approx(1.2) and result[2].end == spans[2].end
+    # The last syllable is followed by silence, so it keeps its start.
+    assert result[5].start == spans[5].start and result[5].end == pytest.approx(2.4)
+    assert [result[i] for i in (0, 1, 3, 4)] == [spans[i] for i in (0, 1, 3, 4)]
