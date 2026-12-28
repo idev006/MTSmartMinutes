@@ -23,6 +23,7 @@ ICONS = {
     "undo": "\ue7a7",
     "redo": "\ue7a6",
     "next": "\ue893",
+    "down": "\ue70d",
     "check": "\ue73e",
     "export": "\uede1",
     "settings": "\ue713",
@@ -185,17 +186,17 @@ def style_sheet(t: Theme) -> str:
 * {{ font-family: "{FONT}"; font-size: 10.5pt; }}
 QMainWindow, QDialog {{ background: {t.window}; }}
 QToolTip {{ background: {t.panel}; color: {t.text}; border: 1px solid {t.line}; padding: 4px; }}
-#top, #controls {{ background: {t.panel}; }}
+#top {{ background: {t.panel}; }}
 #top {{ border-bottom: 1px solid {t.line}; }}
-#controls {{ border-top: 1px solid {t.line}; }}
-#side {{ background: {t.window}; border-right: 1px solid {t.line}; }}
 #title {{ font-size: 13pt; font-weight: 600; }}
+QPushButton#title {{ padding: 2px 4px; text-align: left; }}
+QPushButton#title:disabled {{ color: {t.text}; }}
+#popup {{ background: {t.panel}; border: 1px solid {t.line}; }}
 #muted, #heading {{ color: {t.muted}; }}
 #heading {{ font-size: 9.5pt; font-weight: 600; padding: 10px 6px 2px 6px; }}
 #job {{ background: {t.row}; }}
 #warning {{ background: {t.warn_back}; }}
 #warning QLabel {{ color: {t.warn}; }}
-#tip {{ background: {t.hover}; color: {t.text}; padding: 9px 16px; }}
 QMenu::section {{ color: {t.muted}; padding: 6px 10px 2px 10px; }}
 QPushButton, QToolButton {{ background: transparent; color: {t.text};
     border: 1px solid transparent; border-radius: 6px; padding: 6px 11px; }}
@@ -214,7 +215,7 @@ QMenu {{ background: {t.panel}; border: 1px solid {t.line}; padding: 5px; }}
 QMenu::item {{ padding: 6px 26px 6px 22px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {t.hover}; color: {t.text}; }}
 QListWidget {{ background: transparent; border: none; outline: none; }}
-QTextEdit {{ background: {t.page}; border: none; color: {t.text};
+QTextEdit {{ background: {t.window}; border: none; color: {t.text};
     selection-background-color: {t.accent}; selection-color: {t.on_accent}; }}
 QComboBox, QSpinBox {{ background: {t.page}; border: 1px solid {t.line};
     border-radius: 6px; padding: 5px 8px; min-height: 20px; }}
@@ -233,11 +234,6 @@ QComboBox QAbstractItemView {{ background: {t.panel}; border: 1px solid {t.line}
     selection-background-color: {t.hover}; selection-color: {t.text}; }}
 QProgressBar {{ background: {t.line}; border: none; border-radius: 3px; max-height: 6px; }}
 QProgressBar::chunk {{ background: {t.accent}; border-radius: 3px; }}
-QSlider::groove:horizontal {{ background: {t.line}; height: 4px; border-radius: 2px; }}
-QSlider::sub-page:horizontal {{ background: {t.accent}; border-radius: 2px; }}
-QSlider::handle:horizontal {{ background: {t.accent}; width: 14px; height: 14px;
-    margin: -5px 0; border-radius: 7px; }}
-QSplitter::handle {{ background: {t.line}; }}
 QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {t.line}; border-radius: 4px; min-height: 36px; }}
 QScrollBar::handle:vertical:hover {{ background: {t.muted}; }}

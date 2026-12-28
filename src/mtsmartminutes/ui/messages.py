@@ -25,6 +25,7 @@ STATES = {
     "failed": "ผิดพลาด",
     "interrupted": "ยังถอดไม่ครบ",
 }
+UNSURE = "ฟังไม่ออก"
 PARTS = {"pending": "รอ", "running": "กำลังถอด", "done": "ถอดเสร็จ", "failed": "ผิดพลาด"}
 STAGES = {
     "audio": "กำลังเตรียมเสียง",

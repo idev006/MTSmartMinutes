@@ -1,13 +1,14 @@
-"""One continuous page of sentences, with times on the left and review marks on the right.
+"""The sentences, one at a time: the current one on a card in the middle, the others quiet.
 
 Each text block is one sentence and carries its id. Core owns the text and the undo history:
 typing is reported after a short pause. Joining and splitting sentences is asked of Core, which
-then sends the new sentences; until then the keyboard is held (`locked`).
+then sends the new sentences; until then the keyboard is held (`locked`). The window supplies the
+player and the buttons on the card (`set_tools`); they move with the text.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -22,15 +23,15 @@ from PySide6.QtWidgets import QTextEdit, QWidget
 
 from mtsmartminutes.core.contracts import Sentence
 
-from .messages import ERRORS, short_time
+from .messages import ERRORS, UNSURE, short_time
 from .theme import FONT, Theme
 from .wrap import ThaiWrap, breaks, utf16
 
-LEFT, RIGHT = 92, 232  # least room for the time and the two marks
-TEXT_WIDTH = 820  # longer lines are hard to read
-PAGE_MARGIN = 16
-SPACE = 24  # below each sentence
-_PILLS = ((14, 96), (116, 92))  # left edge and width of each mark
+LEFT = RIGHT = 92  # least room for the time and the mark
+TEXT_WIDTH = 860  # longer lines are hard to read
+PAGE_MARGIN = 28
+SPACE = 22  # between sentences
+ABOVE, BELOW = 72, 72  # room on the card for the player and the buttons
 SAVE_AFTER_MS = 1000
 _EDIT_KEYS = (QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Paste)
 
@@ -39,9 +40,8 @@ class _Gutter(QWidget):
     def __init__(self, editor: TranscriptEditor, paint, click) -> None:
         super().__init__(editor)
         self._paint, self._click = paint, click
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
-        self._editor = editor
+        if click:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -49,19 +49,12 @@ class _Gutter(QWidget):
         self._paint(painter)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
+        if self._click and event.button() == Qt.MouseButton.LeftButton:
             self._click(event.position())
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        self._editor.point_at(event.position().y())
-
-    def leaveEvent(self, event) -> None:  # noqa: N802
-        self._editor.point_at(None)
 
 
 class TranscriptEditor(QTextEdit):
     edited = Signal(int, str)
-    review = Signal(int, bool, bool)
     play = Signal(int)
     typing = Signal()
     current_changed = Signal(int)
@@ -81,8 +74,7 @@ class TranscriptEditor(QTextEdit):
         self._loading = False
         self._dirty: int | None = None
         self._current = 0
-        self._playing = 0
-        self._pointed = 0  # the sentence beside the mouse
+        self._tools: tuple[QWidget, ...] = ()
         self.locked = False
         self.setUndoRedoEnabled(False)
         self.setAcceptRichText(False)
@@ -101,9 +93,10 @@ class TranscriptEditor(QTextEdit):
         )
         self.document().setDefaultTextOption(option)
         self._wrap = ThaiWrap(self.document())
+        self._wrap.quiet = QColor(theme.muted)
         self.setViewportMargins(LEFT, 0, RIGHT, 0)
         self._left = _Gutter(self, self._paint_times, self._click_time)
-        self._right = _Gutter(self, self._paint_marks, self._click_mark)
+        self._right = _Gutter(self, self._paint_marks, None)
         self._timer = QTimer(self, singleShot=True, interval=SAVE_AFTER_MS)
         self._timer.timeout.connect(self.flush)
         self._settle = QTimer(self, singleShot=True, interval=120)
@@ -115,7 +108,17 @@ class TranscriptEditor(QTextEdit):
 
     def set_theme(self, theme: Theme) -> None:
         self._theme = theme
+        self._wrap.quiet = QColor(theme.muted)
+        loading, self._loading = self._loading, True
+        self._wrap.rehighlight()
+        self._loading = loading
         self._refresh()
+
+    def set_tools(self, above: QWidget, below: QWidget) -> None:
+        self._tools = (above, below)
+        for tool in self._tools:
+            tool.setParent(self)
+            tool.hide()
 
     # Content
 
@@ -126,6 +129,11 @@ class TranscriptEditor(QTextEdit):
     def row(self, sentence: int) -> Sentence | None:
         index = self._index.get(sentence)
         return None if index is None else self._rows[index]
+
+    def mark(self, row: Sentence) -> None:
+        """Show a mark at once, before Core has answered."""
+        self._rows[self._index[row.id]] = row
+        self._refresh()
 
     @property
     def current(self) -> int:
@@ -160,6 +168,7 @@ class TranscriptEditor(QTextEdit):
             self._place(*kept, focus=False)
         elif rows:
             self._place(rows[0].id, 0, focus=False)
+        self._style()
         self.verticalScrollBar().setValue(bar)
         self._loading = False
         self._on_cursor()
@@ -176,6 +185,7 @@ class TranscriptEditor(QTextEdit):
         document = self.document()
         if not same and not end:
             document.clear()
+            self._frame()
             QTextCursor(document).setBlockFormat(_block_format())
             old = new[:1]
         extra = len(new) - max(len(old), 1)
@@ -212,24 +222,55 @@ class TranscriptEditor(QTextEdit):
 
     def go_to(self, sentence: int, position: int = 0) -> None:
         self._place(sentence, position, focus=True)
-        self.ensureCursorVisible()
+        self.centre()
 
-    def select_only(self, sentence: int) -> None:
-        """Follow playback when the user is not typing."""
-        self._place(sentence, 0, focus=False)
-        self.ensureCursorVisible()
+    def _style(self) -> None:
+        """Give the current sentence the room of a card, and only that one."""
+        loading, self._loading = self._loading, True  # this is not typing
+        self._wrap.current = self._current
+        changed = []
+        block = self.document().begin()
+        while block.isValid():
+            card = bool(self._rows) and block.userState() == self._current
+            if card != (block.blockFormat().topMargin() > SPACE):
+                changed.append((block.blockNumber(), card))
+            block = block.next()
+        for number, card in changed:
+            QTextCursor(self.document().findBlockByNumber(number)).setBlockFormat(
+                _block_format(card)
+            )
+            self._wrap.rehighlightBlock(self.document().findBlockByNumber(number))
+        self._loading = loading
 
-    def set_playing(self, sentence: int) -> None:
-        if sentence != self._playing:
-            self._playing = sentence
+    def _frame(self) -> None:
+        """Room before the first and after the last sentence, so that they reach the middle."""
+        form = self.document().rootFrame().frameFormat()
+        room = max(PAGE_MARGIN, round(self.viewport().height() * 0.5))
+        if form.topMargin() != room or form.leftMargin() != PAGE_MARGIN:
+            form.setMargin(PAGE_MARGIN)
+            form.setTopMargin(room)
+            form.setBottomMargin(room)
+            self.document().rootFrame().setFrameFormat(form)
+
+    def centre(self) -> None:
+        card = self.card()
+        if card:
+            room = self.viewport().height()
+            top = max(8.0, (room - card.height()) / 2)
+            bar = self.verticalScrollBar()
+            bar.setValue(round(bar.value() + card.top() - top))
             self._refresh()
 
-    def point_at(self, y: float | None) -> None:
-        hit = None if y is None else self._at(y)
-        pointed = hit[0].id if hit else 0
-        if pointed != self._pointed:
-            self._pointed = pointed
-            self._refresh()
+    def card(self) -> QRectF | None:
+        """The current sentence with its tools, in the coordinates of the page on screen."""
+        index = self._index.get(self._current)
+        if index is None:
+            return None
+        block = self.document().findBlockByNumber(index)
+        box = self.document().documentLayout().blockBoundingRect(block)
+        box.translate(0, -self.verticalScrollBar().value())
+        width = self.viewport().width() - 2
+        return QRectF(1, box.top() - ABOVE, width, box.height() + ABOVE + BELOW)
 
     def _place(self, sentence: int, position: int, focus: bool) -> None:
         index = self._index.get(sentence)
@@ -277,6 +318,8 @@ class TranscriptEditor(QTextEdit):
             self.flush()
         if sentence != self._current:
             self._current = sentence
+            self._style()
+            self.centre()
             self.current_changed.emit(sentence)
         self._refresh()
 
@@ -332,9 +375,10 @@ class TranscriptEditor(QTextEdit):
             return self.redo_wanted.emit()
         key, cursor = event.key(), self.textCursor()
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                return self.next_wanted.emit()
-            return self.split_here()
+            if event.isAutoRepeat():
+                return None
+            held = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+            return self.split_here() if event.modifiers() & held else self.next_wanted.emit()
         erases = key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) or any(
             event.matches(k) for k in _EDIT_KEYS
         )
@@ -350,6 +394,14 @@ class TranscriptEditor(QTextEdit):
             return None
         return super().keyPressEvent(event)
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        cursor = self.cursorForPosition(event.position().toPoint())
+        sentence = self._block_id(cursor.block())
+        if self._rows and sentence != self._current:
+            # The text moves to the middle now, so the rest of this click must not select.
+            return self.go_to(sentence, cursor.positionInBlock())
+        return super().mousePressEvent(event)
+
     def inputMethodEvent(self, event) -> None:  # noqa: N802
         text = event.commitString() or event.preeditString()
         if self.locked or text and self._refuse_span():
@@ -364,7 +416,7 @@ class TranscriptEditor(QTextEdit):
         if self._rows and not self._spans_sentences():
             menu = self.createStandardContextMenu()
             first = menu.actions()[0] if menu.actions() else None
-            split = QAction("แยกประโยคตรงเคอร์เซอร์ (Enter)", menu)
+            split = QAction("แยกประโยคตรงเคอร์เซอร์ (Ctrl+Enter)", menu)
             split.triggered.connect(self.split_here)
             merge = QAction("รวมกับประโยคก่อนหน้า", menu)
             merge.triggered.connect(lambda: self.merge_here(-1))
@@ -398,28 +450,42 @@ class TranscriptEditor(QTextEdit):
 
     def _lay_out(self) -> None:
         loading, self._loading = self._loading, True  # new line breaks are not typing
+        self._frame()
         self.setLineWrapColumnOrWidth(self._text_width)
         self._wrap.set_width(self._text_width - 2 * PAGE_MARGIN)
         self._loading = loading
+        self.centre()
         self._refresh()
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        painter = QPainter(self.viewport())
-        self._paint_current(painter, self.viewport().width())
-        painter.end()
+        card = self.card()
+        if card:
+            painter = QPainter(self.viewport())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QColor(self._theme.accent))
+            painter.setBrush(QColor(self._theme.page))
+            painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+            painter.end()
         super().paintEvent(event)
-
-    def _paint_current(self, painter: QPainter, width: int, left: int = 0) -> None:
-        """One quiet band behind the current sentence, across the text and both margins."""
-        for row, box in self._visible():
-            if row.id == self._current:
-                band = QRectF(left, box.top() - 8, width - left, box.height())
-                painter.fillRect(band, QColor(self._theme.row))
 
     def _refresh(self, *_) -> None:
         self.viewport().update()
         self._left.update()
         self._right.update()
+        if not self._tools:
+            return
+        card, view = self.card(), self.viewport().geometry()
+        for tool, below in zip(self._tools, (False, True), strict=True):
+            if card:
+                y = card.bottom() - BELOW + 6 if below else card.top() + 12
+                height = BELOW - 18 if below else ABOVE - 18
+                tool.setGeometry(
+                    view.left() + PAGE_MARGIN - 6,
+                    round(view.top() + y),
+                    view.width() - 2 * PAGE_MARGIN + 12,
+                    height,
+                )
+            tool.setVisible(card is not None)
 
     def _visible(self):
         """(row, rectangle in gutter coordinates) of the sentences on screen."""
@@ -433,79 +499,41 @@ class TranscriptEditor(QTextEdit):
             box = layout.blockBoundingRect(block).translated(0, -offset)
             if box.top() > self.viewport().height():
                 return
-            row, after = self.row(self._block_id(block)), block.next()
-            # The space below belongs to the sentence above it.
-            if after.isValid():
-                box.setBottom(layout.blockBoundingRect(after).top() - offset)
-            else:
-                box.setBottom(box.bottom() + SPACE)
+            row = self.row(self._block_id(block))
             if row:
                 yield row, box
-            block = after
+            block = block.next()
+
+    def _others(self):
+        return ((row, box) for row, box in self._visible() if row.id != self._current)
 
     def _paint_times(self, painter: QPainter) -> None:
-        width = self._left.width()
-        self._paint_current(painter, width, width - LEFT)
-        painter.setFont(QFont(FONT, 11))
-        for row, box in self._visible():
-            if row.id == self._playing:
-                bar = QRectF(width - LEFT, box.top() - 8, 4, box.height())
-                painter.fillRect(bar, QColor(self._theme.accent))
-            if row.id in (self._current, self._pointed):  # the time plays the sentence
-                x, y = width - LEFT + 9, box.top() + 9
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(self._theme.accent))
-                painter.drawPolygon([QPointF(x, y), QPointF(x + 9, y + 5.5), QPointF(x, y + 11)])
-            painter.setPen(QColor(self._theme.accent))
+        painter.setFont(QFont(FONT, 10))
+        painter.setPen(QColor(self._theme.muted))
+        for row, box in self._others():
             text = ("~" if row.start_estimated else "") + short_time(row.start_ms)
-            place = QRectF(width - LEFT, box.top() + 2, LEFT - 10, 26)
+            place = QRectF(0, box.top() + 3, self._left.width() - 4, 24)
             painter.drawText(place, Qt.AlignmentFlag.AlignRight, text)
 
     def _paint_marks(self, painter: QPainter) -> None:
-        theme = self._theme
-        self._paint_current(painter, RIGHT)
         painter.setFont(QFont(FONT, 10))
-        for row, box in self._visible():
-            marks = (
-                ("ตรวจแล้ว", row.reviewed and row.id != self._dirty, theme.good, theme.good_back),
-                ("ไม่แน่ใจ", row.unsure, theme.warn, theme.warn_back),
-            )
-            for (left, width), (label, on, color, back) in zip(_PILLS, marks, strict=True):
-                if not on and row.id != self._pointed:
-                    continue  # the buttons below the page mark the current sentence
-                pill = QRectF(left + 0.5, box.top() + 1.5, width, 26)
-                painter.setPen(QColor(color if on else theme.line))
-                painter.setBrush(QColor(back) if on else Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(pill, 13, 13)
-                painter.setPen(QColor(color if on else theme.muted))
-                text = f"✓ {label}" if on else label
-                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
-
-    def _at(self, y: float) -> tuple[Sentence, float] | None:
-        for row, box in self._visible():
-            if box.top() <= y < box.bottom():
-                return row, y - box.top()
-        return None
+        for row, box in self._others():
+            if row.needs_review and not row.unsure:
+                continue
+            painter.setPen(QColor(self._theme.warn if row.unsure else self._theme.good))
+            place = QRectF(6, box.top() + 3, RIGHT, 24)
+            painter.drawText(place, Qt.AlignmentFlag.AlignLeft, UNSURE if row.unsure else "✓")
 
     def _click_time(self, point) -> None:
-        hit = self._at(point.y())
-        if hit:
-            self.play.emit(hit[0].id)
-
-    def _click_mark(self, point) -> None:
-        hit = self._at(point.y())
-        x = point.x()
-        mark = next((i for i, (left, wide) in enumerate(_PILLS) if left <= x < left + wide), None)
-        if not hit or mark is None or hit[1] > 32:
-            return
-        self.flush()
-        row, first = self.row(hit[0].id), mark == 0
-        reviewed = not row.reviewed if first else row.reviewed
-        self.review.emit(row.id, reviewed, row.unsure if first else not row.unsure)
+        for row, box in self._others():
+            if box.top() <= point.y() < box.top() + 30:
+                self.play.emit(row.id)
+                return
 
 
-def _block_format() -> QTextBlockFormat:
+def _block_format(card: bool = False) -> QTextBlockFormat:
     form = QTextBlockFormat()
     form.setLineHeight(130, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-    form.setBottomMargin(SPACE)
+    form.setTopMargin(ABOVE + SPACE if card else 0)
+    form.setBottomMargin(BELOW + SPACE if card else SPACE)
     return form

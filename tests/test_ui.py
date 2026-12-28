@@ -7,14 +7,14 @@ import time
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QInputMethodEvent, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from mtsmartminutes.core.config import parse_config
 from mtsmartminutes.core.jobs import CoreEngine
-from mtsmartminutes.ui.editor import TranscriptEditor
+from mtsmartminutes.ui.editor import PAGE_MARGIN, TranscriptEditor
 from mtsmartminutes.ui.theme import contrast, make_theme
 from mtsmartminutes.ui.window import MainWindow, StartDialog
 
@@ -95,12 +95,12 @@ def test_full_round_and_reopen(open_window, wav, tmp_path, monkeypatch):
     QTest.keyClicks(editor, "text ")
     editor.flush()
     until(lambda: editor.rows[0].text.startswith("new text"))
-    QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(editor, Qt.Key.Key_Return)
     until(lambda: editor.rows[0].reviewed)
     assert editor.current == editor.rows[1].id
 
     QTest.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
-    until(lambda: not editor.rows[0].reviewed)
+    until(lambda: not editor.rows[0].reviewed and not editor.locked)
     QTest.keyClick(editor, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
     until(lambda: editor.rows[0].reviewed)
 
@@ -225,17 +225,34 @@ def test_pasted_lines_stay_in_one_sentence(editor):
     assert editor.document().blockCount() == 3
 
 
-def test_margin_clicks_reach_the_right_sentence(editor):
-    played, marks = [], []
+def test_the_current_sentence_is_on_a_card_in_the_middle(editor):
+    above, below = QWidget(), QWidget()
+    editor.set_tools(above, below)
+    played = []
     editor.play.connect(played.append)
-    editor.review.connect(lambda *a: marks.append(a))
+    layout = editor.document().documentLayout()
+    for index in (2, 0, 1):
+        put_cursor(editor, index, 0)
+        QApplication.processEvents()
+        card, offset = editor.card(), editor.verticalScrollBar().value()
+        assert abs(card.center().y() - editor.viewport().height() / 2) < 3
+        text = layout.blockBoundingRect(editor.document().findBlockByNumber(index))
+        assert above.geometry().bottom() < text.top() - offset
+        assert below.geometry().top() > text.bottom() - offset
+        assert below.geometry().bottom() < card.bottom() and above.isVisible()
+        for row, box in editor._others():  # the quiet sentences stay outside the card
+            assert not card.intersects(box)
+            editor._click_time(QPointF(5, box.top() + 5))
+            assert played[-1] == row.id
+
+
+def test_clicking_a_quiet_sentence_makes_it_current(editor):
+    put_cursor(editor, 0, 0)
     QApplication.processEvents()
-    for index, (row, box) in enumerate(list(editor._visible())):
-        editor._click_time(QPointF(5, box.top() + 5))
-        editor._click_mark(QPointF(30, box.top() + 10))
-        editor._click_mark(QPointF(140, box.top() + 10))
-        assert played[-1] == row.id == index + 5
-        assert marks[-2:] == [(row.id, True, False), (row.id, False, True)]
+    row, box = list(editor._others())[-1]
+    place = QPoint(PAGE_MARGIN + 4, round(box.top()) + 8)
+    QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, pos=place)
+    assert editor.current == row.id and not editor.textCursor().hasSelection()
 
 
 def test_new_rows_keep_the_cursor_at_the_end_of_the_text(editor):
@@ -289,9 +306,9 @@ def test_long_text_fits_at_any_window_width(open_window, wav, monkeypatch, width
     layout = editor.document().documentLayout()
     assert layout.documentSize().width() <= editor.viewport().width()
     assert editor.horizontalScrollBar().maximum() == 0
-    row, box = list(editor._visible())[-1]
-    block = editor.document().lastBlock()
-    assert box.bottom() - 8 >= layout.blockBoundingRect(block).bottom()  # the band covers it
+    card = editor.card()
+    text = layout.blockBoundingRect(editor.document().lastBlock())
+    assert card.height() > text.height()  # the card covers all of it
 
 
 def test_file_name_is_shown_before_transcribing(open_window, wav, monkeypatch):
@@ -311,7 +328,7 @@ def test_split_and_merge_from_the_keyboard(open_window, wav, monkeypatch):
     put_cursor(editor, 0, 0)
     editor.insertPlainText("head 😀tail ")  # not saved yet when Enter is pressed
     put_cursor(editor, 0, len("head ") + 2)
-    QTest.keyClick(editor, Qt.Key.Key_Return)
+    QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     QTest.keyClicks(editor, "zzz")  # held until the new sentences are shown
     until(lambda: len(editor.rows) == count + 1 and not editor.locked)
     assert [r.text for r in editor.rows[:2]] == ["head 😀", f"tail {old.text}"]
@@ -336,7 +353,7 @@ def test_split_needs_text_on_both_sides(editor):
     editor.refused.connect(refused.append)
     for position in (0, 99):
         put_cursor(editor, 1, position)
-        QTest.keyClick(editor, Qt.Key.Key_Return)
+        QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     assert not asked and len(refused) == 2
     put_cursor(editor, 1, 3)
     editor.split_here()
@@ -365,24 +382,25 @@ def test_rows_can_change_anywhere_in_the_list(editor):
 def test_the_window_shows_only_what_the_next_step_needs(open_window, wav, monkeypatch):
     window = open_window()
     assert window.begin.isVisible() and window.begin.objectName() == "primary"
-    for hidden in (window.side, window.controls, window.export, window.open, window.job):
+    for hidden in (window.done, window.wave, window.export, window.more, window.job):
         assert not hidden.isVisible()
     transcribe(window, wav, monkeypatch)
     until(lambda: completed(window) and window.player.ready)
-    assert window.tip.isVisible() and window.controls.isVisible() and not window.job.isVisible()
+    assert window.done.isVisible() and window.wave.isVisible() and not window.job.isVisible()
+    assert window.wave._bars.max() > 0.5  # the sound of the sentence is drawn
+    window.title.click()
+    assert window.list.isVisible() and window.open.isVisible() and window.parts.isVisible()
+    window.list.hide()
 
     played = []
     monkeypatch.setattr(window.player, "play_from", lambda *a: played.append(a[0]))
     rows = window.editor.rows
-    above = window.meetings.geometry().bottom()
-    assert window.parts_heading.isVisible() and window.parts_heading.y() - above < 20
     window.unsure.click()
     until(lambda: window.editor.rows[0].unsure)
-    assert not window.editor.rows[0].reviewed and not window.tip.isVisible()
+    assert not window.editor.rows[0].reviewed
     assert window.editor.current == rows[1].id and played == [rows[1].start_ms]
     for _ in rows:
-        window.done.click()  # the last one is the sentence left for later
-        QTest.qWait(30)
+        window.done.click()  # quickly; the last one is the sentence left for later
     until(lambda: not any(r.needs_review for r in window.editor.rows))
     assert "ครบ" in window.count.text()
     assert (window.export.objectName(), window.done.objectName()) == ("primary", "outline")

@@ -16,6 +16,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from PySide6.QtGui import (
+    QColor,
     QFont,
     QSyntaxHighlighter,
     QTextCharFormat,
@@ -86,10 +87,21 @@ def breaks(units: str) -> tuple[int, ...]:
     return tuple(found[n] for n in range(1, last + 1) if n not in inside)
 
 
+LARGER = 1.25
+
+
 class ThaiWrap(QSyntaxHighlighter):
     def __init__(self, document: QTextDocument) -> None:
         super().__init__(document)
         self._width = 0.0
+        self.current = 0  # the block with this state is shown large, the others quietly
+        self.quiet = QColor()
+
+    def font_of(self, state: int) -> QFont:
+        font = QFont(self.document().defaultFont())
+        if state == self.current:
+            font.setPointSizeF(font.pointSizeF() * LARGER)
+        return font
 
     def set_width(self, width: float) -> None:
         if width != self._width:
@@ -97,10 +109,18 @@ class ThaiWrap(QSyntaxHighlighter):
             self.rehighlight()
 
     def highlightBlock(self, text: str) -> None:  # noqa: N802
-        if self._width <= 0 or not text:
+        if not text:
             return
-        units = utf16(text)
-        layout = QTextLayout(text, self.document().defaultFont())
+        units, font = utf16(text), self.font_of(self.currentBlockState())
+        base = QTextCharFormat()
+        if self.currentBlockState() == self.current:
+            base.setFontPointSize(font.pointSizeF())
+        else:
+            base.setForeground(self.quiet)
+        self.setFormat(0, len(units), base)
+        if self._width <= 0:
+            return
+        layout = QTextLayout(text, font)
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.NoWrap)
         layout.setTextOption(option)
@@ -120,7 +140,7 @@ class ThaiWrap(QSyntaxHighlighter):
                 last -= 1
             gap = self._width - (at(end) - at(start)) - 1
             if gap > 0:
-                wide = QTextCharFormat()
+                wide = QTextCharFormat(base)
                 wide.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
                 wide.setFontLetterSpacing(gap)
                 self.setFormat(last, end - last, wide)

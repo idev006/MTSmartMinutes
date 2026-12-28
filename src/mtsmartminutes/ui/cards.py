@@ -33,9 +33,10 @@ class CardList(QListWidget):
         self.addItem(item)
         return item
 
-    def fit(self) -> None:
-        """No taller than its entries, so that what follows comes right below."""
-        self.setMaximumHeight(sum(self.sizeHintForRow(i) for i in range(self.count())) + 4)
+    def fit(self, most: int) -> None:
+        """As tall as its entries, up to `most` of them; the rest is reached by scrolling."""
+        heights = [self.sizeHintForRow(i) for i in range(min(self.count(), most))]
+        self.setFixedHeight(sum(heights) + 4)
 
 
 class _CardDelegate(QStyledItemDelegate):
