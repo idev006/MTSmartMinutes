@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from mtsmartminutes.core.config import parse_config
 from mtsmartminutes.core.jobs import CoreEngine
+from mtsmartminutes.ui import motion
 from mtsmartminutes.ui.editor import PAGE_MARGIN, TranscriptEditor
 from mtsmartminutes.ui.theme import contrast, make_theme
 from mtsmartminutes.ui.window import MainWindow, StartDialog
@@ -22,6 +23,12 @@ from mtsmartminutes.ui.window import MainWindow, StartDialog
 @pytest.fixture(scope="session")
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def still(monkeypatch):
+    """Tests look at where things end; the test of movement turns it on again."""
+    monkeypatch.setattr(motion, "enabled", lambda: False)
 
 
 @pytest.fixture
@@ -118,7 +125,7 @@ def test_full_round_and_reopen(open_window, wav, tmp_path, monkeypatch):
     assert window.editor.rows[0].reviewed
     assert window.editor.rows[1].text.startswith("last")
     window.import_file(wav)  # the same recording opens the old work
-    until(lambda: "เคย" in window.statusBar().currentMessage())
+    until(lambda: "เคย" in window.toast.text())
     assert not open_window.problems
 
 
@@ -246,6 +253,27 @@ def test_the_current_sentence_is_on_a_card_in_the_middle(editor):
             assert played[-1] == row.id
 
 
+def test_the_next_sentence_glides_to_the_middle(editor, monkeypatch):
+    put_cursor(editor, 0, 0)
+    QApplication.processEvents()
+    monkeypatch.setattr(motion, "enabled", lambda: True)
+    seen = []
+    editor.verticalScrollBar().valueChanged.connect(
+        lambda _: seen.append(editor.card().center().y())
+    )
+    editor.go_to(editor.rows[2].id)
+    until(lambda: not editor._motion.running)
+    middle = editor.viewport().height() / 2
+    assert len(seen) > 2 and seen[0] > middle + 20  # it started below, where it was
+    assert abs(editor.card().center().y() - middle) < 3
+
+
+def test_no_movement_when_windows_shows_none(app, monkeypatch):
+    steps = []
+    motion.Motion(app, steps.append, 1000).go(0.0, 1.0)
+    assert steps == [1.0]
+
+
 def test_clicking_a_quiet_sentence_makes_it_current(editor):
     put_cursor(editor, 0, 0)
     QApplication.processEvents()
@@ -315,7 +343,7 @@ def test_file_name_is_shown_before_transcribing(open_window, wav, monkeypatch):
     window = open_window()
     monkeypatch.setattr(StartDialog, "exec", lambda self: 0)
     window.import_file(wav)
-    until(lambda: window.meetings.count() and not window.statusBar().currentMessage())
+    until(lambda: window.meetings.count() and not window.toast.text())
     assert window.title.text() == wav.stem
 
 

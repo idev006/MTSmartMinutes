@@ -39,10 +39,22 @@ from mtsmartminutes.core.contracts import EngineError, Run, Sentence
 from mtsmartminutes.core.jobs import CoreEngine, RunChanged, SentencesAdded, StageChanged
 
 from .cards import CardList
+from .components import Button, DropArea, SmoothBar, Toast, round_corners
 from .editor import TranscriptEditor
 from .messages import PARTS, STAGES, STATES, UNSURE, error_text, short_time
+from .motion import FAST, Motion
 from .player import SPEEDS, Player
-from .theme import SCHEMES, THEMES, Theme, icon, make_theme, palette, style_sheet, windows_accent
+from .theme import (
+    SCHEMES,
+    THEMES,
+    Theme,
+    icon,
+    logo,
+    make_theme,
+    palette,
+    style_sheet,
+    windows_accent,
+)
 from .waveform import Waveform
 
 FILES = "เสียงหรือวิดีโอ (*.mp3 *.wav *.m4a *.mp4 *.mkv)"
@@ -55,6 +67,8 @@ def _restyle(widget: QWidget, name: str) -> None:
         for each in (widget, *widget.findChildren(QWidget)):
             each.style().unpolish(each)
             each.style().polish(each)
+        widget.updateGeometry()  # bold words are wider
+        widget.update()
 
 
 class Bridge(QObject):
@@ -123,7 +137,7 @@ class MainWindow(QMainWindow):
         hints = QApplication.styleHints()
         hints.setColorScheme(SCHEMES[self._theme_name])
         hints.colorSchemeChanged.connect(self.look_changed)
-        self.theme = self._current_theme()
+        self.theme = Button.theme = self._current_theme()
         self.setWindowTitle("MTSmartMinutes")
         self.resize(1280, 820)
         self.setAcceptDrops(True)
@@ -133,13 +147,13 @@ class MainWindow(QMainWindow):
     # Layout
 
     def _build(self) -> None:
+        self.toast = Toast(self)
         self.editor = TranscriptEditor(self.theme)
         self.player = Player()
         self._icons: list[tuple[QAbstractButton, str, str]] = []
         self.open = self._button("เปิดไฟล์อื่น", "open", self.open_file, "Ctrl+O", "outline")
         self.begin = self._button("เลือกไฟล์เสียง", "open", self._begin, "", "primary")
-        self.work = QPushButton(objectName="work")
-        self.work.setIconSize(QSize(18, 18))
+        self.work = Button(objectName="work")
         self.work.clicked.connect(self._toggle_work)
         self.undo = self._button(
             "ย้อนกลับ", "undo", lambda: self._history(self.core.undo), "ยกเลิกการแก้ล่าสุด (Ctrl+Z)"
@@ -153,7 +167,7 @@ class MainWindow(QMainWindow):
         self.more = self._button("", "down", self._open_list, "เลือกการประชุมหรือช่วงเวลา")
         self.stage, self.count = QLabel(), QLabel(objectName="muted")
         self.bar = QProgressBar(textVisible=False)
-        self.checked = QProgressBar(textVisible=False)
+        self.checked = SmoothBar()
         self.checked.setFixedWidth(180)
         state = QHBoxLayout()
         state.setSpacing(12)
@@ -173,6 +187,9 @@ class MainWindow(QMainWindow):
         top = QWidget(objectName="top")
         row = QHBoxLayout(top)
         row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(8)
+        mark = QLabel(pixmap=logo(36))
+        row.addWidget(mark)
         row.addLayout(names, 1)
         for widget in (self.undo, self.redo, self.export, self.look):
             row.addWidget(widget)
@@ -184,6 +201,8 @@ class MainWindow(QMainWindow):
         self.parts_heading = QLabel("ไปที่ช่วงเวลา", objectName="heading")
         self.list = QFrame(self, Qt.WindowType.Popup, objectName="popup")  # opens at the title
         self.list.setFixedWidth(360)
+        round_corners(self.list)
+        self._list_motion = Motion(self, self._slide_list, FAST)
         column = QVBoxLayout(self.list)
         column.setContentsMargins(8, 4, 8, 10)
         column.setSpacing(2)
@@ -211,9 +230,10 @@ class MainWindow(QMainWindow):
         self.wave = Waveform()
         self.wave.theme = self.theme
         self.wave.clicked.connect(self._play_at)
-        speed = QComboBox(accessibleName="ความเร็วเสียง", toolTip="ความเร็วเสียง")
-        speed.addItems([f"{s:g}×" for s in SPEEDS])
-        speed.currentIndexChanged.connect(lambda i: self.player.set_speed(SPEEDS[i]))
+        self.speed = Button("1×", objectName="outline", toolTip="ความเร็วเสียง")
+        self.speed.setAccessibleName("ความเร็วเสียง")
+        self.speed.setFixedWidth(64)
+        self.speed.clicked.connect(self._choose_speed)
         above, below = QWidget(), QWidget()
         line = QHBoxLayout(above)
         line.setContentsMargins(0, 0, 0, 0)
@@ -221,16 +241,17 @@ class MainWindow(QMainWindow):
         line.addWidget(self.play)
         line.addWidget(self.back)
         line.addWidget(self.wave, 1)
-        line.addWidget(speed)
+        line.addWidget(self.speed)
         self.where = QLabel(objectName="muted")
         self.unsure = self._button(
             UNSURE, "next", self.skip, "ทำเครื่องหมายไว้ แล้วไปประโยคถัดไป", "outline"
         )
         self.done = self._button(
-            "ถูกต้อง", "check", self.accept_and_next, "ไปประโยคถัดไป (Enter)", "primary"
+            "ถูกต้อง", "check", self.accept_and_next, "ไปประโยคถัดไป", "primary", "Enter"
         )
         line = QHBoxLayout(below)
         line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(8)
         line.addWidget(self.where)
         line.addStretch()
         line.addWidget(self.unsure)
@@ -255,8 +276,6 @@ class MainWindow(QMainWindow):
         rows.addWidget(top)
         rows.addWidget(centre, 1)
         self.setCentralWidget(whole)
-        self.statusBar().setSizeGripEnabled(False)
-        self.statusBar().setContentsMargins(10, 0, 10, 0)
 
         for key, use in (
             ("F7", self.go_back),
@@ -280,28 +299,34 @@ class MainWindow(QMainWindow):
         self.player.state_changed.connect(self._on_playing)
         self.look_changed()
 
-    def _button(self, text: str, icon_name: str, use: Callable, tip="", kind="") -> QPushButton:
-        button = QPushButton(
-            f" {text}" if text else "", toolTip=tip, objectName=kind, accessibleName=text or tip
-        )
+    def _button(self, text: str, icon_name: str, use: Callable, tip="", kind="", key="") -> Button:
+        button = Button(text, key, toolTip=tip, objectName=kind, accessibleName=text or tip)
         button.clicked.connect(lambda: use())
-        button.setIconSize(QSize(18, 18))
         self._icons.append(
             (button, icon_name, "on_accent" if kind in ("primary", "play") else "text")
         )
         return button
 
     def _welcome(self) -> QWidget:
-        page = QWidget()
-        column = QVBoxLayout(page)
+        page, self.drop = QWidget(), DropArea()
+        QVBoxLayout(page).addWidget(self.drop, alignment=Qt.AlignmentFlag.AlignCenter)
+        column = QVBoxLayout(self.drop)
+        column.setSpacing(8)
         column.addStretch()
-        self.welcome_icon = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        self.welcome_title = QLabel(objectName="title", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.welcome_icon = QLabel(pixmap=logo(72), alignment=Qt.AlignmentFlag.AlignCenter)
+        self.welcome_title = QLabel(objectName="welcome", alignment=Qt.AlignmentFlag.AlignCenter)
         self.welcome_text = QLabel(objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
         for label in (self.welcome_icon, self.welcome_title, self.welcome_text):
             column.addWidget(label)
-        column.addSpacing(12)
+        self.kinds = QWidget()
+        chips = QHBoxLayout(self.kinds)
+        chips.setContentsMargins(0, 0, 0, 0)
+        for suffix in ("mp3", "wav", "m4a", "mp4", "mkv"):
+            chips.addWidget(QLabel(suffix, objectName="chip"))
+        column.addSpacing(8)
         column.addWidget(self.begin, alignment=Qt.AlignmentFlag.AlignCenter)
+        column.addSpacing(8)
+        column.addWidget(self.kinds, alignment=Qt.AlignmentFlag.AlignCenter)
         column.addStretch()
         return page
 
@@ -310,6 +335,7 @@ class MainWindow(QMainWindow):
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         button.setIconSize(QSize(18, 18))
         menu, group = QMenu(button), QActionGroup(self)
+        round_corners(menu)
         menu.addSection("หน้าจอ")
         for name, label in THEMES.items():
             choice = menu.addAction(label)
@@ -341,12 +367,14 @@ class MainWindow(QMainWindow):
         return make_theme(dark, windows_accent())
 
     def look_changed(self, *_) -> None:
-        theme = self.theme = self._current_theme()
+        theme = self.theme = Button.theme = self._current_theme()
+        for part in (self.toast, self.checked, self.drop):
+            part.theme = theme
+            part.update()
         QApplication.setPalette(palette(theme))
         self.setStyleSheet(style_sheet(theme))
         for button, name, color in self._icons:
             button.setIcon(icon(name, getattr(theme, color), theme.muted))
-        self.welcome_icon.setPixmap(icon("audio", theme.accent, theme.muted, 56).pixmap(56, 56))
         self.editor.set_theme(theme)
         self.wave.theme = theme
         self.wave.update()
@@ -361,8 +389,28 @@ class MainWindow(QMainWindow):
 
     def _open_list(self) -> None:
         self.list.adjustSize()
-        self.list.move(self.title.mapToGlobal(self.title.rect().bottomLeft()))
+        self._list_motion.go(0.0, 1.0)
         self.list.show()
+
+    def _slide_list(self, share: float) -> None:
+        place = self.title.mapToGlobal(self.title.rect().bottomLeft())
+        self.list.move(place.x(), place.y() + 4 - round(10 * (1 - share)))
+        self.list.setWindowOpacity(max(share, 0.01))
+
+    def _choose_speed(self) -> None:
+        menu = QMenu(self)
+        round_corners(menu)
+        for speed in sorted(SPEEDS):
+            choice = menu.addAction(f"{speed:g}×")
+            choice.setCheckable(True)
+            choice.setChecked(choice.text() == self.speed.text())
+            choice.triggered.connect(lambda _=False, speed=speed: self.set_speed(speed))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.speed.mapToGlobal(self.speed.rect().bottomLeft()))
+
+    def set_speed(self, speed: float) -> None:
+        self.player.set_speed(speed)
+        self.speed.setText(f"{speed:g}×")
 
     # Talking to Core
 
@@ -389,7 +437,7 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "MTSmartMinutes", error_text(code))
 
     def say(self, text: str) -> None:
-        self.statusBar().showMessage(text, 5000)
+        self.toast.say(text)
 
     def _on_event(self, event: object) -> None:
         if isinstance(event, RunChanged):
@@ -423,7 +471,7 @@ class MainWindow(QMainWindow):
             found = next(m for m in meetings if m.id == meeting)
             self._fill_meetings(meetings, meeting)
             if found.run_id is None:
-                self.statusBar().clearMessage()
+                self.toast.clear()
                 self._start(meeting, found.title)
             else:
                 self.say("ไฟล์นี้เคยนำเข้าแล้ว จึงเปิดงานเดิมให้")
@@ -530,7 +578,7 @@ class MainWindow(QMainWindow):
             left = (time.monotonic() - began) * (1 - run.progress) / (run.progress - before)
             self.stage.setText(f"กำลังถอดเสียง เหลืออีกราว {max(1, round(left / 60))} นาที")
         finished = bool(run) and run.state == "completed"
-        self.work.setText(" หยุดถอดเสียง" if busy else " ถอดเสียงต่อ")
+        self.work.setText("หยุดถอดเสียง" if busy else "ถอดเสียงต่อ")
         self.work.setIcon(
             icon(
                 "stop" if busy else "start",
@@ -555,8 +603,9 @@ class MainWindow(QMainWindow):
         if ready:
             checked = "ตรวจครบแล้ว ส่งออกได้เลย"
         self.count.setText(checked + (f" · {UNSURE} {unsure}" if unsure else ""))
-        self.checked.setRange(0, max(len(rows), 1))
-        self.checked.setValue(len(rows) - untouched)
+        self.checked.complete = ready
+        self.checked.update()
+        self.checked.set_progress(len(rows) - untouched, max(len(rows), 1))
         # One filled button at a time: the next thing to do.
         _restyle(self.export, "primary" if ready else "outline")
         color = self.theme.on_accent if ready else self.theme.text
@@ -577,16 +626,19 @@ class MainWindow(QMainWindow):
         self.notice.setText(text)
         title, more, button = "ยังไม่มีข้อความ", "", ""
         if self._meeting is None:
-            title, more = "ลากไฟล์เสียงประชุมมาวางที่นี่", "mp3 wav m4a mp4 mkv"
+            title, more = "ลากไฟล์เสียงประชุมมาวางที่นี่", "เสียงไม่ออกจากเครื่องนี้"
             button = "เลือกไฟล์เสียง"
         elif run is None:
             title, more = "ยังไม่ได้ถอดเสียงไฟล์นี้", "เสียงไม่ออกจากเครื่องนี้"
             button = "เริ่มถอดเสียง"
         elif run.state in ("queued", "running"):
             title, more = "กำลังถอดเสียง", "ข้อความแรกจะขึ้นที่นี่ในอีกสักครู่ แล้วเริ่มตรวจได้ทันที"
+        self.drop.framed = self._meeting is None
+        self.kinds.setVisible(self._meeting is None)
+        self.drop.update()
         self.welcome_title.setText(title)
         self.welcome_text.setText(more)
-        self.begin.setText(f" {button}")
+        self.begin.setText(button)
         self.begin.setVisible(bool(button))
 
     def _begin(self) -> None:
@@ -797,8 +849,17 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         if self._dropped(event):
             event.acceptProposedAction()
+            self.drop.invite(True)
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self.drop.invite(False)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.toast.place()
 
     def dropEvent(self, event) -> None:  # noqa: N802
+        self.drop.invite(False)
         path = self._dropped(event)
         if path:
             QTimer.singleShot(0, lambda: self.import_file(path))

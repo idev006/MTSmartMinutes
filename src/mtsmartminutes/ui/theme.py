@@ -106,6 +106,14 @@ def _mix(front: QColor, back: str, share: float) -> str:
     return QColor(*(round(f * share + b * (1 - share)) for f, b in parts)).name()
 
 
+def blend(front: str, back: str, share: float) -> QColor:
+    return QColor(_mix(QColor(front), back, share))
+
+
+def logo(size: int) -> QPixmap:
+    return QIcon(str(Path(__file__).parent / "icons" / "app.svg")).pixmap(QSize(size, size), 3.0)
+
+
 def windows_accent() -> QColor:
     """The accent colour chosen in Windows settings; stored there as 0xAABBGGRR."""
     key = QSettings(
@@ -191,7 +199,10 @@ QToolTip {{ background: {t.panel}; color: {t.text}; border: 1px solid {t.line}; 
 #title {{ font-size: 13pt; font-weight: 600; }}
 QPushButton#title {{ padding: 2px 4px; text-align: left; }}
 QPushButton#title:disabled {{ color: {t.text}; }}
-#popup {{ background: {t.panel}; border: 1px solid {t.line}; }}
+#popup {{ background: {t.panel}; }}
+#chip {{ color: {t.muted}; background: {t.hover}; border-radius: 9px; padding: 2px 10px;
+    font-size: 9pt; }}
+#welcome {{ font-size: 16pt; font-weight: 600; }}
 #muted, #heading {{ color: {t.muted}; }}
 #heading {{ font-size: 9.5pt; font-weight: 600; padding: 10px 6px 2px 6px; }}
 #job {{ background: {t.row}; }}
@@ -208,10 +219,8 @@ QPushButton#primary:hover {{ background: {_mix(QColor(t.accent), t.text, 0.86)};
 QPushButton#primary:focus {{ border-color: {t.text}; }}
 QPushButton#outline {{ background: {t.panel}; border-color: {t.line}; }}
 QPushButton#outline:hover {{ background: {t.hover}; }}
-QPushButton#play {{ background: {t.accent}; border-radius: 20px; padding: 0; }}
-QPushButton#play:disabled {{ background: {t.hover}; }}
 QToolButton::menu-indicator {{ image: none; }}
-QMenu {{ background: {t.panel}; border: 1px solid {t.line}; padding: 5px; }}
+QMenu {{ background: {t.panel}; border: none; padding: 6px; }}
 QMenu::item {{ padding: 6px 26px 6px 22px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {t.hover}; color: {t.text}; }}
 QListWidget {{ background: transparent; border: none; outline: none; }}

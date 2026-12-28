@@ -22,7 +22,7 @@ class Player(QObject):
         self._stop_at: int | None = None
         self._back_to: int | None = None
         self._waiting: int | None = None
-        self._timer = QTimer(self, interval=40)
+        self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._tick)
         self._player.playbackStateChanged.connect(self._on_state)
         self._player.mediaStatusChanged.connect(self._on_status)

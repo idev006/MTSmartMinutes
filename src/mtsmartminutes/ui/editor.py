@@ -24,12 +24,14 @@ from PySide6.QtWidgets import QTextEdit, QWidget
 from mtsmartminutes.core.contracts import Sentence
 
 from .messages import ERRORS, UNSURE, short_time
+from .motion import NORMAL, Motion
 from .theme import FONT, Theme
 from .wrap import ThaiWrap, breaks, utf16
 
 LEFT = RIGHT = 92  # least room for the time and the mark
-TEXT_WIDTH = 860  # longer lines are hard to read
-PAGE_MARGIN = 28
+TEXT_WIDTH = 884  # longer lines are hard to read
+PAGE_MARGIN = 40
+EDGE = 12  # room beside the card for its shadow
 SPACE = 22  # between sentences
 ABOVE, BELOW = 72, 72  # room on the card for the player and the buttons
 SAVE_AFTER_MS = 1000
@@ -75,6 +77,9 @@ class TranscriptEditor(QTextEdit):
         self._dirty: int | None = None
         self._current = 0
         self._tools: tuple[QWidget, ...] = ()
+        self._motion = Motion(self, self._scroll_to, NORMAL)
+        self._marked = (0, 1.0)  # the last sentence marked, and how far its mark has grown
+        self._pop = Motion(self, self._grow_mark, NORMAL)
         self.locked = False
         self.setUndoRedoEnabled(False)
         self.setAcceptRichText(False)
@@ -133,7 +138,12 @@ class TranscriptEditor(QTextEdit):
     def mark(self, row: Sentence) -> None:
         """Show a mark at once, before Core has answered."""
         self._rows[self._index[row.id]] = row
-        self._refresh()
+        self._marked = (row.id, 0.0)
+        self._pop.go(0.0, 1.0)
+
+    def _grow_mark(self, share: float) -> None:
+        self._marked = (self._marked[0], share)
+        self._right.update()
 
     @property
     def current(self) -> int:
@@ -253,13 +263,35 @@ class TranscriptEditor(QTextEdit):
             self.document().rootFrame().setFrameFormat(form)
 
     def centre(self) -> None:
+        if not self._motion.running:  # a movement ends in the middle by itself
+            self._scroll_to(0.0)
+
+    def _scroll_to(self, away: float) -> None:
+        """Put the card this many pixels below the middle."""
         card = self.card()
         if card:
-            room = self.viewport().height()
-            top = max(8.0, (room - card.height()) / 2)
             bar = self.verticalScrollBar()
-            bar.setValue(round(bar.value() + card.top() - top))
+            bar.setValue(round(bar.value() + card.top() - self._middle(card) - away))
             self._refresh()
+
+    def _middle(self, card: QRectF) -> float:
+        return max(8.0, (self.viewport().height() - card.height()) / 2)
+
+    def _glide_from(self, top: float) -> None:
+        """Move the new card to the middle from where its text was on screen."""
+        card = self.card()
+        if card:
+            far = self.viewport().height() * 0.6
+            away = top - ABOVE - self._middle(card)
+            self._motion.go(min(far, max(-far, away)), 0.0)
+
+    def _top(self, sentence: int) -> float | None:
+        index = self._index.get(sentence)
+        if index is None:
+            return None
+        block = self.document().findBlockByNumber(index)
+        box = self.document().documentLayout().blockBoundingRect(block)
+        return box.top() - self.verticalScrollBar().value()
 
     def card(self) -> QRectF | None:
         """The current sentence with its tools, in the coordinates of the page on screen."""
@@ -269,8 +301,8 @@ class TranscriptEditor(QTextEdit):
         block = self.document().findBlockByNumber(index)
         box = self.document().documentLayout().blockBoundingRect(block)
         box.translate(0, -self.verticalScrollBar().value())
-        width = self.viewport().width() - 2
-        return QRectF(1, box.top() - ABOVE, width, box.height() + ABOVE + BELOW)
+        width = self.viewport().width() - 2 * EDGE
+        return QRectF(EDGE, box.top() - ABOVE, width, box.height() + ABOVE + BELOW)
 
     def _place(self, sentence: int, position: int, focus: bool) -> None:
         index = self._index.get(sentence)
@@ -317,9 +349,13 @@ class TranscriptEditor(QTextEdit):
         if self._dirty not in (None, sentence):
             self.flush()
         if sentence != self._current:
+            old, top = self._current, self._top(sentence)
             self._current = sentence
             self._style()
-            self.centre()
+            if old in self._index and top is not None:
+                self._glide_from(top)
+            else:
+                self.centre()
             self.current_changed.emit(sentence)
         self._refresh()
 
@@ -394,6 +430,10 @@ class TranscriptEditor(QTextEdit):
             return None
         return super().keyPressEvent(event)
 
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        self._motion.stop()  # the user scrolls now
+        super().wheelEvent(event)
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         cursor = self.cursorForPosition(event.position().toPoint())
         sentence = self._block_id(cursor.block())
@@ -462,7 +502,12 @@ class TranscriptEditor(QTextEdit):
         if card:
             painter = QPainter(self.viewport())
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QColor(self._theme.accent))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 3 if self._theme.window > "#8" else 6))
+            for spread in range(1, EDGE, 2):  # a soft shadow, a little lower than the card
+                around = card.adjusted(-spread, 3 - spread, spread, 3 + spread)
+                painter.drawRoundedRect(around, 12 + spread, 12 + spread)
+            painter.setPen(QColor(self._theme.line))
             painter.setBrush(QColor(self._theme.page))
             painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
             painter.end()
@@ -520,9 +565,19 @@ class TranscriptEditor(QTextEdit):
         for row, box in self._others():
             if row.needs_review and not row.unsure:
                 continue
-            painter.setPen(QColor(self._theme.warn if row.unsure else self._theme.good))
-            place = QRectF(6, box.top() + 3, RIGHT, 24)
-            painter.drawText(place, Qt.AlignmentFlag.AlignLeft, UNSURE if row.unsure else "✓")
+            t = self._theme
+            size = self._marked[1] if row.id == self._marked[0] else 1.0
+            width = painter.fontMetrics().horizontalAdvance(UNSURE) + 16 if row.unsure else 22
+            painter.save()
+            painter.translate(4 + width / 2, box.top() + 14)
+            painter.scale(size, size)
+            place = QRectF(-width / 2, -11, width, 22)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(t.warn_back if row.unsure else t.good_back))
+            painter.drawRoundedRect(place, 11, 11)
+            painter.setPen(QColor(t.warn if row.unsure else t.good))
+            painter.drawText(place, Qt.AlignmentFlag.AlignCenter, UNSURE if row.unsure else "✓")
+            painter.restore()
 
     def _click_time(self, point) -> None:
         for row, box in self._others():

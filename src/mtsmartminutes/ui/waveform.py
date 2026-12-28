@@ -10,7 +10,8 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QWidget
 
-from .theme import Theme
+from .motion import NORMAL, Motion
+from .theme import Theme, blend
 
 _STEP = 5  # pixels from one bar to the next
 
@@ -24,6 +25,10 @@ class Waveform(QWidget):
         self._path: Path | None = None
         self._start = self._end = self._position = 0
         self._bars = np.zeros(0)
+        self._grown = 1.0
+        self._pointed: float | None = None
+        self._growth = Motion(self, self._grow, NORMAL)
+        self.setMouseTracking(True)
         self.setMinimumWidth(80)
         self.setFixedHeight(40)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -37,6 +42,11 @@ class Waveform(QWidget):
         if (start, end) != (self._start, self._end):
             self._start, self._end, self._position = start, end, start
             self._measure()
+            self._growth.go(0.0, 1.0)
+
+    def _grow(self, share: float) -> None:
+        self._grown = share
+        self.update()
 
     def set_position(self, position: int) -> None:
         self._position = position
@@ -73,10 +83,23 @@ class Waveform(QWidget):
         length = max(1, self._end - self._start)
         heard = (self._position - self._start) / length * len(self._bars)
         for number, level in enumerate(self._bars):
-            painter.setBrush(QColor(self.theme.accent if number < heard else self.theme.line))
-            height = max(3.0, level * (self.height() - 6))
+            share = min(1.0, max(0.0, heard - number))  # the bar being heard fills gradually
+            painter.setBrush(blend(self.theme.accent, self.theme.line, share))
+            height = max(3.0, level * self._grown * (self.height() - 6))
             top = (self.height() - height) / 2
             painter.drawRoundedRect(QRectF(number * _STEP, top, 3, height), 1.5, 1.5)
+
+        if self._pointed is not None:
+            painter.setBrush(QColor(self.theme.muted))
+            painter.drawRoundedRect(QRectF(self._pointed - 1, 0, 2, self.height()), 1, 1)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._pointed = event.position().x()
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._pointed = None
+        self.update()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         share = min(1.0, max(0.0, event.position().x() / max(1, self.width())))
