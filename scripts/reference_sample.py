@@ -1,7 +1,8 @@
 """Cut a meeting sample, draft its text, and turn the corrected text into a reference.
 
-prepare FILE     five clips, a model draft and a page for listening and correcting
-finish FOLDER    scoring audio and text from the corrected reference.json
+prepare FILE     five clips and a model draft, opened in the program for checking
+open FOLDER      only the last step of prepare, if the program was running then
+finish FOLDER    scoring audio and text from the sentences checked in the program
 
 Everything stays in the program's data folder, never in the repository.
 The method is described in doc/04-test-strategy.md.
@@ -11,24 +12,30 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import wave
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from mtsmartminutes.core import registry
 from mtsmartminutes.core.config import load_config
-from mtsmartminutes.core.contracts import SAMPLE_RATE
+from mtsmartminutes.core.contracts import SAMPLE_RATE, EngineError, Sentence, TextSpan
+from mtsmartminutes.core.jobs import CoreEngine
 from mtsmartminutes.core.service import sha256
+from mtsmartminutes.core.store import Store
 from mtsmartminutes.core.text import group_spans
 
 POSITIONS = (0.05, 0.25, 0.50, 0.75, 0.95)
 CLIP_SEC = 120.0
 SEARCH_SEC = 5.0  # an edge may move this far to reach a pause
 GAP_SEC = 1.0
-PAGE = Path(__file__).with_name("reference_editor.html")
+SAMPLE = "ตัวอย่างวัดความแม่น.wav"  # its name is the title in the program
 
 
 def quiet_point(samples: np.ndarray, target: float) -> int:
@@ -89,8 +96,8 @@ def prepare(source: Path) -> Path:
     config = load_config()
     media = registry.create_media(config)
     folder = Path(config.app.data_dir) / "reference" / sha256(source)[:12]
-    if (folder / "reference.json").exists():
-        raise ValueError(f"{folder} already holds corrected text; move it away first")
+    if (folder / "draft.json").exists():
+        raise ValueError(f"{folder} already holds a sample; move it away first")
     folder.mkdir(parents=True, exist_ok=True)
     samples = media.load(source)
     clips = choose_clips(samples)
@@ -105,38 +112,83 @@ def prepare(source: Path) -> Path:
             {"file": name, "source_start": round(start / SAMPLE_RATE, 2), "rows": rows}
         )
         print(f"clip {number}: {(end - start) / SAMPLE_RATE:.1f} s, {len(rows)} rows", flush=True)
-    text = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
-    page = PAGE.read_text(encoding="utf-8").replace("/*DATA*/null", text)
     (folder / "draft.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    (folder / "edit.html").write_text(page, encoding="utf-8")
-    return folder / "edit.html"
+    return open_sample(folder)
+
+
+def open_sample(folder: Path) -> Path:
+    """Join the clips into one recording and open it with the draft; each clip is one part."""
+    draft = json.loads((folder / "draft.json").read_text(encoding="utf-8"))
+    if "run" in draft:
+        raise ValueError("this sample is already in the program")
+    clips = [read_wav(folder / clip["file"]) for clip in draft["clips"]]
+    parts, start = [], 0
+    for clip, audio in zip(draft["clips"], clips, strict=True):
+        offset = start / SAMPLE_RATE
+        spans = [TextSpan(offset + r["start"], offset + r["end"], r["text"]) for r in clip["rows"]]
+        parts.append((start, len(audio), spans))
+        start += len(audio)
+    write_wav(folder / SAMPLE, np.concatenate(clips))
+    core = CoreEngine(load_config())
+    try:
+        profile = draft["draft_profile"]
+        draft["run"] = core.import_transcript(folder / SAMPLE, profile, parts).result()
+    finally:
+        core.close()
+    (folder / "draft.json").write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
+    return folder / SAMPLE
+
+
+def checked_sentences(run: int) -> list[Sentence]:
+    """Read from a copy, so the program may stay open."""
+    source = Path(load_config().app.data_dir) / "mtsm.db"
+    with tempfile.TemporaryDirectory(dir=source.parent) as folder:
+        target = Path(folder) / "copy.db"
+        with (
+            closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as original,
+            closing(sqlite3.connect(target)) as copy,
+        ):
+            original.backup(copy)
+        with closing(Store(target)) as store:
+            return store.sentences(run)
+
+
+def leave_out_guesses(rows: list[Sentence]) -> list[Sentence]:
+    """A cut placed by a split is a guess: what touches an unsure sentence there is unsure too."""
+    rows = list(rows)
+    order = range(1, len(rows))
+    for n in (*order, *reversed(order)):
+        first, second = rows[n - 1], rows[n]
+        guessed = first.end_estimated or second.start_estimated
+        if guessed and first.part == second.part and first.unsure != second.unsure:
+            rows[n - 1], rows[n] = replace(first, unsure=True), replace(second, unsure=True)
+    return rows
 
 
 def finish(folder: Path) -> Path:
-    data = json.loads((folder / "reference.json").read_text(encoding="utf-8"))
     draft = json.loads((folder / "draft.json").read_text(encoding="utf-8"))
-    rows = data["rows"]
-    if data["id"] != draft["id"] or len(rows) != sum(len(c["rows"]) for c in draft["clips"]):
-        raise ValueError("reference.json belongs to another sample")
-    left = sum(not (row["done"] or row["unclear"]) for row in rows)
+    if "run" not in draft:
+        raise ValueError("this sample has not been opened in the program")
+    rows = checked_sentences(draft["run"])
+    left = sum(not (row.reviewed or row.unsure) for row in rows)
     if left:
-        raise ValueError(f"{left} rows have not been checked yet")
+        raise ValueError(f"{left} sentences have not been checked yet")
+    audio = read_wav(folder / SAMPLE)
+    rows = leave_out_guesses(rows)
     joined, lines = [], []
-    for number, clip in enumerate(draft["clips"], 1):
-        audio = read_wav(folder / clip["file"])
-        kept = [row for row in rows if row["clip"] == number and not row["unclear"]]
+    for part in range(len(draft["clips"])):
+        kept = [row for row in rows if row.part == part and not row.unsure]
         if not kept:
             continue
-        spoken = np.concatenate(
-            [audio[int(r["start"] * SAMPLE_RATE) : int(r["end"] * SAMPLE_RATE)] for r in kept]
-        )
-        text = " ".join(row["text"].strip() for row in kept)
-        write_wav(folder / f"score-{number}.wav", spoken)
-        (folder / f"score-{number}.txt").write_text(text, encoding="utf-8")
+        edges = [(r.start_ms * SAMPLE_RATE // 1000, r.end_ms * SAMPLE_RATE // 1000) for r in kept]
+        spoken = np.concatenate([audio[start:end] for start, end in edges])
+        text = " ".join(row.text.strip() for row in kept)
+        write_wav(folder / f"score-{part + 1}.wav", spoken)
+        (folder / f"score-{part + 1}.txt").write_text(text, encoding="utf-8")
         joined += [spoken, np.zeros(int(GAP_SEC * SAMPLE_RATE), np.float32)]
         lines.append(text)
     if not lines:
-        raise ValueError("every row is marked unclear")
+        raise ValueError("every sentence is marked unsure")
     write_wav(folder / "score.wav", np.concatenate(joined[:-1]))
     (folder / "score.txt").write_text("\n".join(lines), encoding="utf-8")
     return folder / "score.wav"
@@ -145,13 +197,16 @@ def finish(folder: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="reference_sample")
     commands = parser.add_subparsers(required=True)
-    for name, handler in (("prepare", prepare), ("finish", finish)):
+    for name, handler in (("prepare", prepare), ("open", open_sample), ("finish", finish)):
         command = commands.add_parser(name)
         command.add_argument("path", type=Path)
         command.set_defaults(handler=handler)
     args = parser.parse_args(argv)
     try:
         print(args.handler(args.path))
+    except EngineError as exc:
+        print(f"error: {exc.code}", file=sys.stderr)
+        return 1
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

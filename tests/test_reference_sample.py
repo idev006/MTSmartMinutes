@@ -7,6 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from mtsmartminutes.core.config import parse_config
+from mtsmartminutes.core.jobs import CoreEngine
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "reference_sample.py"
 spec = importlib.util.spec_from_file_location("reference_sample", SCRIPT)
 sample = importlib.util.module_from_spec(spec)
@@ -33,27 +36,61 @@ def test_short_recording_is_refused():
         sample.choose_clips(np.zeros(60 * RATE, np.float32))
 
 
-def _folder(tmp_path, **changes):
-    sample.write_wav(tmp_path / "clip-1.wav", np.full(3 * RATE, 0.1, np.float32))
-    sample.write_wav(tmp_path / "clip-2.wav", np.full(2 * RATE, 0.2, np.float32))
-    times = [(1, 0, 1), (1, 1, 3), (2, 0, 2)]
-    rows = [
-        {"clip": c, "start": s, "end": e, "text": f"t{i}", "done": True, "unclear": False}
-        for i, (c, s, e) in enumerate(times)
-    ]
-    rows[1] |= changes
-    clips = [{"file": "clip-1.wav", "rows": [{}, {}]}, {"file": "clip-2.wav", "rows": [{}]}]
-    (tmp_path / "draft.json").write_text(json.dumps({"id": "x", "clips": clips}))
-    (tmp_path / "reference.json").write_text(json.dumps({"id": "x", "rows": rows}))
+@pytest.fixture
+def folder(tmp_path, config_data, monkeypatch):
+    """Two clips opened in the program: rows of 1 and 2 s, then one of 2 s."""
+    config_data["app"]["data_dir"] = str(tmp_path / "data")
+    config = parse_config(config_data)
+    monkeypatch.setattr(sample, "load_config", lambda: config)
+    lengths = [[1, 2], [2]]
+    clips = []
+    for number, rows in enumerate(lengths, 1):
+        sound = np.full(sum(rows) * RATE, number / 10, np.float32)
+        sample.write_wav(tmp_path / f"clip-{number}.wav", sound)
+        edges = np.cumsum([0, *rows]).tolist()
+        times = zip(edges, edges[1:], strict=False)
+        rows = [{"start": s, "end": e, "text": f"t{number}{s}"} for s, e in times]
+        clips.append({"file": f"clip-{number}.wav", "rows": rows})
+    draft = {"id": "x", "draft_profile": config.asr.profile, "clips": clips}
+    (tmp_path / "draft.json").write_text(json.dumps(draft))
+    sample.open_sample(tmp_path)
     return tmp_path
 
 
-def test_unclear_rows_leave_both_audio_and_text(tmp_path):
-    result = sample.finish(_folder(tmp_path, done=False, unclear=True))
-    assert len(sample.read_wav(result)) == (1 + 1 + 2) * RATE  # row, gap, clip 2
-    assert (tmp_path / "score.txt").read_text(encoding="utf-8") == "t0\nt2"
+def check(*marks, split=False):
+    """Mark the sentences as the window does: True is checked, False unsure, None untouched."""
+    core = CoreEngine(sample.load_config())
+    (meeting,) = core.meetings().result()
+    assert meeting.state == "completed"
+    if split:
+        core.split(core.sentences(meeting.run_id).result()[1].id, "t", "11").result()
+    for row, mark in zip(core.sentences(meeting.run_id).result(), marks, strict=True):
+        if mark is not None:
+            core.set_review(row.id, mark, not mark).result()
+    core.edit_text(core.sentences(meeting.run_id).result()[0].id, "new").result()
+    core.set_review(core.sentences(meeting.run_id).result()[0].id, True, False).result()
+    return core
 
 
-def test_unchecked_rows_are_refused(tmp_path):
-    with pytest.raises(ValueError, match="1 rows"):
-        sample.finish(_folder(tmp_path, done=False))
+def test_unsure_sentences_leave_both_audio_and_text(folder):
+    core = check(True, False, True)
+    result = sample.finish(folder)  # the program may stay open
+    core.close()
+    audio = sample.read_wav(result)
+    assert len(audio) == (1 + 1 + 2) * RATE  # sentence, gap, clip 2
+    assert audio[RATE // 2] == pytest.approx(0.1, abs=0.01)
+    assert audio[-1] == pytest.approx(0.2, abs=0.01)
+    assert (folder / "score.txt").read_text(encoding="utf-8") == "new\nt20"
+
+
+def test_a_guessed_cut_is_not_scored_beside_an_unsure_sentence(folder):
+    check(True, True, False, True, split=True).close()
+    assert len(sample.read_wav(sample.finish(folder))) == (1 + 1 + 2) * RATE
+
+
+def test_unchecked_sentences_are_refused(folder):
+    check(True, None, True).close()
+    with pytest.raises(ValueError, match="1 sentences"):
+        sample.finish(folder)
+    with pytest.raises(ValueError, match="already"):
+        sample.open_sample(folder)

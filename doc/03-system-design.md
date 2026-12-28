@@ -205,6 +205,7 @@ UI เรียกคำสั่งของ Core และรับเหต�
 | `ensure_audio(meeting)` | ที่อยู่แคชเสียงสำหรับเล่น สร้างใหม่ถ้าถูกลบ |
 | `import_media(path)` | รหัสการประชุม เดิมหรือใหม่ |
 | `start_run(meeting, profile, range, part_minutes)` | รหัส run สถานะ `queued` |
+| `import_transcript(path, profile, parts)` | รหัส run ที่ `completed` สำหรับข้อความที่ทำจากที่อื่น ใช้กับตัวอย่างวัดความแม่น **[มีแล้ว]** |
 | `cancel_run(run)`, `resume_run(run)` | เปลี่ยนสถานะตามแผนภาพ |
 | `retry_parts(run, parts, profile)` | เข้าคิวเฉพาะช่วงงานที่เลือก |
 | `use_attempt(attempt)` | สลับช่วงงานไปใช้ผลครั้งที่เลือก |

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import registry, worker
 from .config import AsrProfile, AudioConfig, Config
-from .contracts import EngineError, Meeting, Run, Sentence
+from .contracts import EngineError, Meeting, Run, Sentence, TextSpan
 from .service import sha256
 from .store import Store
 from .text import clean
@@ -110,6 +110,12 @@ class CoreEngine:
     def start_run(self, meeting: int, profile: str, part_minutes: int) -> Future[int]:
         return self._thread.submit(self._start, meeting, profile, part_minutes)
 
+    def import_transcript(
+        self, path: Path, profile: str, parts: list[tuple[int, int, list[TextSpan]]]
+    ) -> Future[int]:
+        """Open text made elsewhere for checking; each part is (start, samples, sentences)."""
+        return self._thread.submit(self._import_transcript, path, profile, parts)
+
     def resume_run(self, run: int) -> Future[None]:
         return self._thread.submit(self._resume, run)
 
@@ -175,12 +181,23 @@ class CoreEngine:
         return self._store.add_meeting(path.resolve(), sha256(path))
 
     def _start(self, meeting: int, profile: str, part_minutes: int) -> int:
-        audio = replace(self.config.audio, part_minutes=part_minutes)  # checks the range
-        settings = {"audio": asdict(audio), "asr": asdict(self.config.asr.get(profile))}
-        text = json.dumps(settings, ensure_ascii=False)
-        run = self._store.create_run(meeting, profile, part_minutes, text)
+        settings = self._settings(profile, part_minutes)
+        run = self._store.create_run(meeting, profile, part_minutes, settings)
         self._changed(run)
         self._next()
+        return run
+
+    def _settings(self, profile: str, part_minutes: int) -> str:
+        audio = replace(self.config.audio, part_minutes=part_minutes)  # checks the range
+        settings = {"audio": asdict(audio), "asr": asdict(self.config.asr.get(profile))}
+        return json.dumps(settings, ensure_ascii=False)
+
+    def _import_transcript(self, path: Path, profile: str, parts: list) -> int:
+        run = self._store.create_run(self._import(path), profile, 5, self._settings(profile, 5))
+        self._store.save_plan(run, [[(start, count)] for start, count, _ in parts])
+        for number, (_, _, spans) in enumerate(parts):
+            self._store.save_segment(run, number, 0, spans)
+        self._store.set_state(run, "completed")
         return run
 
     def _resume(self, run: int) -> None:
