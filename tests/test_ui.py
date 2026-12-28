@@ -1,6 +1,7 @@
 """The desktop window with a fake model: commands reach Core and the screen shows its state."""
 
 import os
+import random
 import time
 
 import pytest
@@ -84,6 +85,7 @@ def test_full_round_and_reopen(open_window, wav, tmp_path, monkeypatch):
     transcribe(window, wav, monkeypatch)
     until(lambda: completed(window) and window.player.ready)
     editor = window.editor
+    assert editor.current == editor.rows[0].id  # a meeting opens at its beginning
     assert window.parts.count() == 2 and not window.notice.isVisible()
 
     put_cursor(editor, 0, 0)
@@ -298,3 +300,63 @@ def test_file_name_is_shown_before_transcribing(open_window, wav, monkeypatch):
     window.import_file(wav)
     until(lambda: window.meetings.count() and not window.statusBar().currentMessage())
     assert window.title.text() == wav.stem
+
+
+def test_split_and_merge_from_the_keyboard(open_window, wav, monkeypatch):
+    window = open_window()
+    transcribe(window, wav, monkeypatch)
+    until(lambda: completed(window) and window.player.ready)
+    editor, count = window.editor, len(window.editor.rows)
+    old, before = editor.rows[0], editor.toPlainText()
+    put_cursor(editor, 0, 0)
+    editor.insertPlainText("head 😀tail ")  # not saved yet when Enter is pressed
+    put_cursor(editor, 0, len("head ") + 2)
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    QTest.keyClicks(editor, "zzz")  # held until the new sentences are shown
+    until(lambda: len(editor.rows) == count + 1 and not editor.locked)
+    assert [r.text for r in editor.rows[:2]] == ["head 😀", f"tail {old.text}"]
+    assert editor.current == editor.rows[1].id and editor.textCursor().atBlockStart()
+    assert editor.toPlainText().split("\n") == [r.text for r in editor.rows]
+    assert editor.rows[1].start_estimated
+
+    QTest.keyClick(editor, Qt.Key.Key_Backspace)
+    until(lambda: len(editor.rows) == count and not editor.locked)
+    assert editor.rows[0].text == f"head 😀 tail {old.text}"
+    assert editor.textCursor().positionInBlock() == len("head ") + 2 + 1
+    for left in (count + 1, count, count):
+        QTest.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        until(lambda left=left: len(editor.rows) == left and not editor.locked)
+    until(lambda: editor.toPlainText() == before)
+    assert not open_window.problems
+
+
+def test_split_needs_text_on_both_sides(editor):
+    asked, refused = [], []
+    editor.split_wanted.connect(lambda *a: asked.append(a))
+    editor.refused.connect(refused.append)
+    for position in (0, 99):
+        put_cursor(editor, 1, position)
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+    assert not asked and len(refused) == 2
+    put_cursor(editor, 1, 3)
+    editor.split_here()
+    assert asked == [(6, "สาม", "สี่")]
+
+
+def test_rows_can_change_anywhere_in_the_list(editor):
+    from dataclasses import replace
+
+    chance = random.Random(3)
+    rows = editor.rows
+    for number in range(100, 400):
+        index = chance.randrange(len(rows) + 1)
+        if chance.random() < 0.55:
+            fresh = replace(editor.rows[0], id=number, text=f"ประโยค {number}")
+            rows = [*rows[:index], fresh, *rows[index:]]
+        elif len(rows) > 1:
+            rows = rows[:index] + rows[index + chance.randrange(1, 3) :] or rows[:1]
+        editor.show_rows(rows)
+        document = editor.document()
+        assert editor.toPlainText().split("\n") == [r.text for r in rows]
+        states = [document.findBlockByNumber(i).userState() for i in range(len(rows))]
+        assert states == [r.id for r in rows]

@@ -31,7 +31,7 @@ mtsm-app = "mtsmartminutes.ui.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"mtsmartminutes.ui" = ["icons/*.svg"]
+"mtsmartminutes.ui" = ["icons/*.svg", "thai_words.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

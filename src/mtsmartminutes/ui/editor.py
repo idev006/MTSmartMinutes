@@ -1,13 +1,15 @@
 """One continuous page of sentences, with times on the left and review marks on the right.
 
 Each text block is one sentence and carries its id. Core owns the text and the undo history:
-typing is reported after a short pause, and anything that would join or split blocks is refused.
+typing is reported after a short pause. Joining and splitting sentences is asked of Core, which
+then sends the new sentences; until then the keyboard is held (`locked`).
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFont,
     QKeySequence,
@@ -22,9 +24,11 @@ from mtsmartminutes.core.contracts import Sentence
 
 from .messages import short_time
 from .theme import FONT, Theme
+from .wrap import ThaiWrap, breaks, utf16
 
 LEFT, RIGHT = 92, 232  # least room for the time and the two marks
 TEXT_WIDTH = 820  # longer lines are hard to read
+PAGE_MARGIN = 16
 SPACE = 24  # below each sentence
 _PILLS = ((14, 96), (116, 92))  # left edge and width of each mark
 SAVE_AFTER_MS = 1000
@@ -57,6 +61,8 @@ class TranscriptEditor(QTextEdit):
     redo_wanted = Signal()
     next_wanted = Signal()
     refused = Signal(str)
+    split_wanted = Signal(int, str, str)  # the sentence, the texts before and after the cursor
+    merge_wanted = Signal(int, int, int)  # two sentences, the cursor position afterwards
 
     def __init__(self, theme: Theme) -> None:
         super().__init__()
@@ -68,24 +74,31 @@ class TranscriptEditor(QTextEdit):
         self._dirty: int | None = None
         self._current = 0
         self._playing = 0
+        self.locked = False
         self.setUndoRedoEnabled(False)
         self.setAcceptRichText(False)
         self.setAcceptDrops(False)
         self.viewport().setAcceptDrops(False)
         font = QFont(FONT, 13)
         self.document().setDefaultFont(font)
-        self.document().setDocumentMargin(16)
+        self.document().setDocumentMargin(PAGE_MARGIN)
         self.setLineWrapMode(QTextEdit.LineWrapMode.FixedPixelWidth)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setAccessibleName("ข้อความถอดเสียง")
         option = QTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        modes = QTextOption.WrapMode
+        option.setWrapMode(
+            modes.WrapAnywhere if breaks("ก") else modes.WrapAtWordBoundaryOrAnywhere
+        )
         self.document().setDefaultTextOption(option)
+        self._wrap = ThaiWrap(self.document())
         self.setViewportMargins(LEFT, 0, RIGHT, 0)
         self._left = _Gutter(self, self._paint_times, self._click_time)
         self._right = _Gutter(self, self._paint_marks, self._click_mark)
         self._timer = QTimer(self, singleShot=True, interval=SAVE_AFTER_MS)
         self._timer.timeout.connect(self.flush)
+        self._settle = QTimer(self, singleShot=True, interval=120)
+        self._settle.timeout.connect(self._lay_out)
         self.document().contentsChange.connect(self._on_change)
         self.cursorPositionChanged.connect(self._on_cursor)
         self.verticalScrollBar().valueChanged.connect(self._refresh)
@@ -114,40 +127,65 @@ class TranscriptEditor(QTextEdit):
         old = [r.id for r in self._rows]
         new = [r.id for r in rows]
         self._loading = True
-        appended = bool(old) and new[: len(old)] == old
         cursor, bar = self.textCursor(), self.verticalScrollBar().value()
-        block = cursor.block()
-        kept = (self._block_id(block), cursor.positionInBlock())
+        kept = (self._block_id(cursor.block()), cursor.positionInBlock())
         unsaved = self._unsaved_text()
         self._rows, self._index = list(rows), {r.id: i for i, r in enumerate(rows)}
-        if not appended:
-            self.document().clear()
-        writer = QTextCursor(self.document())
-        for index, row in enumerate(rows):
-            if appended and index < len(old):
-                here = self.document().findBlockByNumber(index)
-                text = unsaved if row.id == self._dirty else row.text
-                # Core trims and joins spaces; do not take away the space just typed.
-                if here.text().split() != text.split():
-                    edit = QTextCursor(here)
-                    edit.movePosition(
-                        QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-                    )
-                    edit.insertText(text)
-                continue
-            writer.movePosition(QTextCursor.MoveOperation.End)
-            if index:
-                writer.insertBlock()
-            writer.setBlockFormat(_block_format())
-            writer.insertText(unsaved if row.id == self._dirty else row.text)
-            writer.block().setUserState(row.id)
         if self._dirty is not None and self._dirty not in self._index:
             self._dirty = None
-        self._place(*kept, focus=False)
+        self._fit_blocks(old, new)
+        block = self.document().begin()
+        for row in rows:
+            text = unsaved if row.id == self._dirty else row.text
+            # Core trims and joins spaces; do not take away the space just typed.
+            if block.text().split() != text.split():
+                edit = QTextCursor(block)
+                edit.movePosition(
+                    QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+                )
+                edit.insertText(text)
+            if block.userState() != row.id:
+                block.setUserState(row.id)
+            block = block.next()
+        if kept[0] in self._index:
+            self._place(*kept, focus=False)
+        elif rows:
+            self._place(rows[0].id, 0, focus=False)
         self.verticalScrollBar().setValue(bar)
         self._loading = False
         self._on_cursor()
         self._refresh()
+
+    def _fit_blocks(self, old: list[int], new: list[int]) -> None:
+        """Add or remove text blocks where the lists differ, so the rest stays as it is."""
+        same = 0
+        while same < min(len(old), len(new)) and old[same] == new[same]:
+            same += 1
+        end = 0
+        while end < min(len(old), len(new)) - same and old[-1 - end] == new[-1 - end]:
+            end += 1
+        document = self.document()
+        if not same and not end:
+            document.clear()
+            QTextCursor(document).setBlockFormat(_block_format())
+            old = new[:1]
+        extra = len(new) - max(len(old), 1)
+        if not extra or not new:
+            return
+        cursor = QTextCursor(document.findBlockByNumber(max(same - 1, 0)))
+        if extra > 0:
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            cursor.beginEditBlock()
+            for _ in range(extra):
+                cursor.insertBlock(_block_format())
+            cursor.endEditBlock()
+            return
+        if same:
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        last = document.findBlockByNumber(max(same - 1, 0) - extra)
+        stop = last.position() + (last.length() - 1 if same else 0)
+        cursor.setPosition(stop, QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
 
     def _unsaved_text(self) -> str:
         if self._dirty is None:
@@ -226,7 +264,34 @@ class TranscriptEditor(QTextEdit):
             self.current_changed.emit(sentence)
         self._refresh()
 
-    # Keys: everything that would join or split sentences is refused
+    def split_here(self) -> None:
+        cursor, text = self.textCursor(), self.textCursor().block().text()
+        if not self._rows or self._refuse_span():
+            return
+        units = text.encode("utf-16-le", "surrogatepass")  # Qt counts UTF-16 units
+        cut = 2 * cursor.positionInBlock()
+        head, tail = (part.decode("utf-16-le", "replace") for part in (units[:cut], units[cut:]))
+        if not head.strip() or not tail.strip():
+            self.refused.emit("วางเคอร์เซอร์กลางประโยค ตรงจุดที่ต้องการแยก")
+            return
+        self.flush()
+        self.split_wanted.emit(self._current, head, tail)
+
+    def merge_here(self, step: int = -1) -> None:
+        """Join the current sentence with the one before it (-1) or after it (1)."""
+        index = self._index.get(self._current)
+        if index is None or not 0 <= index + step < len(self._rows):
+            return
+        first, second = sorted((index, index + step))
+        if self._rows[first].part != self._rows[second].part:
+            self.refused.emit("รวมประโยคข้ามช่วงงานไม่ได้")
+            return
+        self.flush()
+        text = self.document().findBlockByNumber(first).text()
+        joint = len(utf16(text.strip())) + 1
+        self.merge_wanted.emit(self._rows[first].id, self._rows[second].id, joint)
+
+    # Keys: nothing may join or split blocks here
 
     def _spans_sentences(self) -> bool:
         cursor = self.textCursor()
@@ -243,6 +308,8 @@ class TranscriptEditor(QTextEdit):
         return False
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self.locked:
+            return None
         if event.matches(QKeySequence.StandardKey.Undo):
             return self.undo_wanted.emit()
         if event.matches(QKeySequence.StandardKey.Redo):
@@ -251,33 +318,43 @@ class TranscriptEditor(QTextEdit):
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
                 return self.next_wanted.emit()
-            return self.refused.emit("รุ่นนี้ยังแยกประโยคด้วย Enter ไม่ได้")
+            return self.split_here()
         erases = key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) or any(
             event.matches(k) for k in _EDIT_KEYS
         )
         if (erases or event.text().isprintable() and event.text()) and self._refuse_span():
             return None
         if not cursor.hasSelection():
+            plain = not event.modifiers() and not event.isAutoRepeat()
             if key == Qt.Key.Key_Backspace and cursor.atBlockStart():
-                return None
+                return self.merge_here(-1) if plain else None
             if key == Qt.Key.Key_Delete and cursor.atBlockEnd():
-                return None
+                return self.merge_here(1) if plain else None
         if key == Qt.Key.Key_Tab:
             return None
         return super().keyPressEvent(event)
 
     def inputMethodEvent(self, event) -> None:  # noqa: N802
-        if (event.commitString() or event.preeditString()) and self._refuse_span():
+        text = event.commitString() or event.preeditString()
+        if self.locked or text and self._refuse_span():
             return
         super().inputMethodEvent(event)
 
     def insertFromMimeData(self, source) -> None:  # noqa: N802
-        if source.hasText() and not self._refuse_span():
+        if source.hasText() and not self.locked and not self._refuse_span():
             self.textCursor().insertText(" ".join(source.text().split()))
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         if self._rows and not self._spans_sentences():
-            super().contextMenuEvent(event)
+            menu = self.createStandardContextMenu()
+            first = menu.actions()[0] if menu.actions() else None
+            split = QAction("แยกประโยคตรงเคอร์เซอร์ (Enter)", menu)
+            split.triggered.connect(self.split_here)
+            merge = QAction("รวมกับประโยคก่อนหน้า", menu)
+            merge.triggered.connect(lambda: self.merge_here(-1))
+            menu.insertActions(first, [split, merge])
+            menu.insertSeparator(first)
+            menu.exec(event.globalPos())
 
     # Margins
 
@@ -292,12 +369,23 @@ class TranscriptEditor(QTextEdit):
             self._side = side
             self.setViewportMargins(side, 0, RIGHT + spare - spare // 2, 0)
         # Qt keeps the old line width when the margins change while the page is hidden.
-        self.setLineWrapColumnOrWidth(max(200, room - side - RIGHT - spare + spare // 2))
+        self._text_width = max(200, room - side - RIGHT - spare + spare // 2)
+        if self._rows and self.lineWrapColumnOrWidth():
+            self._settle.start()  # a long meeting takes a moment; wait for the end of a drag
+        else:
+            self._lay_out()
         view = self.viewport().geometry()
         self._left.setGeometry(area.left(), area.top(), view.left() - area.left(), area.height())
         self._right.setGeometry(
             view.right() + 1, area.top(), area.right() - view.right(), area.height()
         )
+
+    def _lay_out(self) -> None:
+        loading, self._loading = self._loading, True  # new line breaks are not typing
+        self.setLineWrapColumnOrWidth(self._text_width)
+        self._wrap.set_width(self._text_width - 2 * PAGE_MARGIN)
+        self._loading = loading
+        self._refresh()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self.viewport())

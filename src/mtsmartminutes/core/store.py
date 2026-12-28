@@ -61,6 +61,8 @@ CREATE INDEX utterance_by_segment ON utterance (attempt_id, segment_seq);
 """
 MIGRATIONS = [_SCHEMA_1]
 _EDITABLE = ("text", "reviewed", "unsure")
+_TIMES = ("start_ms", "end_ms", "start_estimated", "end_estimated")
+_STATE = (*_EDITABLE, *_TIMES, "active")
 
 
 class Store:
@@ -307,28 +309,91 @@ class Store:
 
     def edit(self, block: int, kind: str, **values) -> None:
         """Change one sentence as one undoable step."""
-        row = self._one(
-            "SELECT p.run_id, b.text, b.reviewed, b.unsure FROM block b "
-            "JOIN part p ON p.current_attempt_id = b.attempt_id WHERE b.id = ? AND b.active",
-            block,
-        )
-        if row is None:
-            raise EngineError("SENTENCE_GONE")
+        row = self._active(block)
         before = {name: row[name] for name in _EDITABLE}
         after = before | values
         if after == before:
             return
+        with self._change():
+            self._record(row["run_id"], kind, {block: (before, after)})
+
+    def split(self, block: int, head: str, tail: str) -> int:
+        """Cut one sentence in two; the time of the cut is estimated from the text length."""
+        row = self._active(block)
+        start, end = row["start_ms"], row["end_ms"]
+        cut = start + round((end - start) * len(head) / max(len(head) + len(tail), 1))
+        if not head or not tail or not start < cut < end:
+            raise EngineError("SPLIT_EMPTY")
+        if "".join((head + tail).split()) != "".join(row["text"].split()):
+            raise EngineError("SENTENCE_GONE")
+        before = {name: row[name] for name in _STATE}
+        first = before | {"text": head, "end_ms": cut, "end_estimated": 1, "reviewed": 0}
+        second = before | {"text": tail, "start_ms": cut, "start_estimated": 1, "reviewed": 0}
         with self._change() as db:
-            db.execute(
-                "DELETE FROM edit_batch WHERE run_id = ? AND undone_at IS NOT NULL",
-                (row["run_id"],),
-            )
-            batch = db.execute(
-                "INSERT INTO edit_batch (run_id, kind) VALUES (?, ?)", (row["run_id"], kind)
+            new = db.execute(
+                "INSERT INTO block (attempt_id, start_ms, end_ms, text, active) "
+                "VALUES (?, ?, ?, ?, 0)",
+                (row["attempt_id"], cut, end, tail),
             ).lastrowid
-            texts = [json.dumps(v, ensure_ascii=False) for v in (before, after)]
+            db.execute(
+                "INSERT INTO block_source SELECT ?, utterance_id FROM block_source "
+                "WHERE block_id = ?",
+                (new, block),
+            )
+            changes = {block: (before, first), new: (second | {"active": 0}, second)}
+            self._record(row["run_id"], "split", changes)
+        return new
+
+    def merge(self, first: int, second: int) -> None:
+        """Join a sentence with the next one of the same part."""
+        one, two = self._active(first), self._active(second)
+        order = [s.id for s in self.sentences(one["run_id"])]
+        if one["attempt_id"] != two["attempt_id"]:
+            raise EngineError("MERGE_PARTS")
+        if order.index(second) != order.index(first) + 1:
+            raise EngineError("SENTENCE_GONE")
+        sources = [self._sources(first), self._sources(second)]
+        before = {name: one[name] for name in _STATE} | {"sources": sources[0]}
+        after = before | {
+            "text": f"{one['text']} {two['text']}".strip(),
+            "end_ms": max(one["end_ms"], two["end_ms"]),
+            "end_estimated": two["end_estimated"],
+            "reviewed": 0,
+            "unsure": one["unsure"] or two["unsure"],
+            "sources": sorted({*sources[0], *sources[1]}),
+        }
+        gone = {name: two[name] for name in _STATE}
+        with self._change():
+            changes = {first: (before, after), second: (gone, gone | {"active": 0})}
+            self._record(one["run_id"], "merge", changes)
+
+    def _active(self, block: int) -> sqlite3.Row:
+        row = self._one(
+            "SELECT p.run_id, b.* FROM block b JOIN part p ON p.current_attempt_id = b.attempt_id "
+            "WHERE b.id = ? AND b.active",
+            block,
+        )
+        if row is None:
+            raise EngineError("SENTENCE_GONE")
+        return row
+
+    def _sources(self, block: int) -> list[int]:
+        rows = self._db.execute(
+            "SELECT utterance_id FROM block_source WHERE block_id = ? ORDER BY 1", (block,)
+        )
+        return [row[0] for row in rows]
+
+    def _record(self, run: int, kind: str, changes: dict[int, tuple[dict, dict]]) -> None:
+        """Apply the changes as one undoable step, inside the caller's transaction."""
+        db = self._db
+        db.execute("DELETE FROM edit_batch WHERE run_id = ? AND undone_at IS NOT NULL", (run,))
+        batch = db.execute(
+            "INSERT INTO edit_batch (run_id, kind) VALUES (?, ?)", (run, kind)
+        ).lastrowid
+        for block, states in changes.items():
+            texts = [json.dumps(state, ensure_ascii=False) for state in states]
             db.execute("INSERT INTO edit_change VALUES (?, ?, ?, ?)", (batch, block, *texts))
-            self._apply(block, after)
+            self._apply(block, states[1])
 
     def undo(self, run: int) -> int | None:
         return self._step(run, "undone_at IS NULL ORDER BY id DESC", "before_json", True)
@@ -346,17 +411,25 @@ class Store:
                 f"SELECT block_id, {column} AS state FROM edit_change WHERE batch_id = ?",
                 (batch["id"],),
             ).fetchall()
-            for change in changes:
-                self._apply(change["block_id"], json.loads(change["state"]))
+            states = {c["block_id"]: json.loads(c["state"]) for c in changes}
+            for block, state in states.items():
+                self._apply(block, state)
             moment = "CURRENT_TIMESTAMP" if undone else "NULL"
             db.execute(f"UPDATE edit_batch SET undone_at = {moment} WHERE id = ?", (batch["id"],))
-        return changes[0]["block_id"]
+        shown = [block for block, state in states.items() if state.get("active", 1)]
+        return min(shown, key=lambda block: states[block].get("start_ms", 0))
 
     def _apply(self, block: int, values: dict) -> None:
+        columns = [name for name in _STATE if name in values]
         self._db.execute(
-            "UPDATE block SET text = ?, reviewed = ?, unsure = ? WHERE id = ?",
-            (*(values[name] for name in _EDITABLE), block),
+            f"UPDATE block SET {', '.join(f'{name} = ?' for name in columns)} WHERE id = ?",
+            (*(values[name] for name in columns), block),
         )
+        if "sources" in values:
+            self._db.execute("DELETE FROM block_source WHERE block_id = ?", (block,))
+            self._db.executemany(
+                "INSERT INTO block_source VALUES (?, ?)", [(block, u) for u in values["sources"]]
+            )
 
 
 class _Transaction:

@@ -239,6 +239,8 @@ class MainWindow(QMainWindow):
         editor.undo_wanted.connect(self.undo.click)
         editor.redo_wanted.connect(self.redo.click)
         editor.next_wanted.connect(self.accept_and_next)
+        editor.split_wanted.connect(self._split)
+        editor.merge_wanted.connect(self._merge)
         editor.refused.connect(self.say)
         self.player.moved.connect(self._on_moved)
         self.player.state_changed.connect(self._on_playing)
@@ -316,12 +318,14 @@ class MainWindow(QMainWindow):
 
     # Talking to Core
 
-    def ask(self, future: Future, use: Callable = lambda value: None) -> None:
+    def ask(self, future: Future, use: Callable = lambda value: None, failed=None) -> None:
         def on_done(finished: Future) -> None:
             error = finished.exception()
             if error is None:
                 use(finished.result())
             else:
+                if failed:
+                    failed()
                 self.problem(error)
 
         def forward(finished: Future) -> None:
@@ -425,6 +429,7 @@ class MainWindow(QMainWindow):
         self.player.load(None)
         self.stage.clear()
         self.editor.show_rows([])
+        self.editor.locked = False
         if meeting.run_id is None:
             self._show_run()
             return
@@ -541,7 +546,10 @@ class MainWindow(QMainWindow):
                 self.ask(self.core.ensure_audio(self.run.meeting_id), self._audio_ready)
             then()
 
-        self.ask(self.core.sentences(run), show)
+        def failed() -> None:
+            self.editor.locked = False
+
+        self.ask(self.core.sentences(run), show, failed)
 
     def _save_text(self, sentence: int, text: str) -> None:
         self._epoch += 1
@@ -556,15 +564,34 @@ class MainWindow(QMainWindow):
         if self.run is None:
             return
         self.editor.flush()
-        self._epoch += 1
 
         def moved(sentence: int | None) -> None:
             if sentence is None:
                 self.say("ไม่มีรายการแล้ว")
-            else:
-                self._reload_sentences(lambda: self.editor.go_to(sentence))
+            self._restructured(sentence)
 
-        self.ask(command(self.run.id), moved)
+        self._restructure(command(self.run.id), moved)
+
+    def _split(self, sentence: int, head: str, tail: str) -> None:
+        self._restructure(self.core.split(sentence, head, tail), self._restructured)
+
+    def _merge(self, first: int, second: int, joint: int) -> None:
+        future = self.core.merge(first, second)
+        self._restructure(future, lambda _: self._restructured(first, joint))
+
+    def _restructure(self, future: Future, use: Callable) -> None:
+        """Hold the keyboard until the new sentences are shown, so no typing is misplaced."""
+        self._epoch += 1
+        self.editor.locked = True
+        self.ask(future, use, lambda: self._restructured(None))
+
+    def _restructured(self, sentence: int | None, position: int = 0) -> None:
+        def shown() -> None:
+            self.editor.locked = False
+            if sentence is not None:
+                self.editor.go_to(sentence, position)
+
+        self._reload_sentences(shown)
 
     def accept_and_next(self) -> None:
         self.editor.flush()

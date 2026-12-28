@@ -123,7 +123,7 @@ class CoreEngine:
         return self._thread.submit(lambda: self._store.sentences(run))
 
     def edit_text(self, sentence: int, text: str) -> Future[None]:
-        text = clean(" ".join(text.splitlines()))
+        text = _one_line(text)
         return self._thread.submit(
             lambda: self._store.edit(sentence, "text", text=text, reviewed=False)
         )
@@ -132,6 +132,15 @@ class CoreEngine:
         return self._thread.submit(
             lambda: self._store.edit(sentence, "review", reviewed=reviewed, unsure=unsure)
         )
+
+    def split(self, sentence: int, head: str, tail: str) -> Future[int]:
+        """Cut a sentence into the two given texts; returns the new second sentence."""
+        return self._thread.submit(
+            lambda: self._store.split(sentence, _one_line(head), _one_line(tail))
+        )
+
+    def merge(self, first: int, second: int) -> Future[None]:
+        return self._thread.submit(lambda: self._store.merge(first, second))
 
     def undo(self, run: int) -> Future[int | None]:
         return self._thread.submit(lambda: self._store.undo(run))
@@ -357,3 +366,7 @@ def _open_log(folder: Path) -> logging.Handler:
     _log.addHandler(handler)
     _log.setLevel(logging.INFO)
     return handler
+
+
+def _one_line(text: str) -> str:
+    return clean(" ".join(text.splitlines()))

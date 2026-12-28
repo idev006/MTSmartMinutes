@@ -1,16 +1,18 @@
 """The desktop program's Core: queue, worker process, saved results and edits."""
 
+import random
 import sqlite3
 import threading
 import time
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
 from mtsmartminutes.core import jobs
 from mtsmartminutes.core.config import parse_config
-from mtsmartminutes.core.contracts import EngineError
+from mtsmartminutes.core.contracts import EngineError, TextSpan
 from mtsmartminutes.core.store import Store
 from mtsmartminutes.core.worker import make_parts
 
@@ -196,3 +198,97 @@ def test_thai_digits_become_arabic_everywhere(tmp_path):
     store.add_meeting(tmp_path / "ครั้งที่ ๑๒.wav", "x")
     assert [m.title for m in store.meetings()] == ["ครั้งที่ 12"]
     store.close()
+
+
+@pytest.fixture
+def store(tmp_path):
+    store = Store(tmp_path / "mtsm.db")
+    store._db.execute("PRAGMA synchronous = OFF")  # nothing here tests a power cut
+    run = store.create_run(store.add_meeting(tmp_path / "a.wav", "x"), "fake", 1, "{}")
+    store.save_plan(run, [[(0, MINUTE)], [(MINUTE, MINUTE)]])
+    for part in range(2):
+        spans = [
+            TextSpan(part * 60 + i * 10, part * 60 + i * 10 + 9, f"ก{part}{i} ข้อความ ยาวพอ")
+            for i in range(5)
+        ]
+        store.save_segment(run, part, 0, spans)
+    yield store
+    store.close()
+
+
+def test_split_and_merge(store):
+    first, second = store.sentences(1)[:2]
+    store.edit(first.id, "review", reviewed=True, unsure=True)
+    new = store.split(first.id, "ก00 ข้อ", "ความ ยาวพอ")
+    a, b = store.sentences(1)[:2]
+    assert (a.id, b.id) == (first.id, new)
+    assert (a.start_ms, b.end_ms) == (first.start_ms, first.end_ms)
+    assert a.start_ms < a.end_ms == b.start_ms and a.end_estimated and b.start_estimated
+    assert not (a.start_estimated or b.end_estimated or a.reviewed or b.reviewed)
+    assert a.unsure and b.unsure and a.raw_text == b.raw_text == first.raw_text
+
+    store.merge(new, second.id)
+    merged = store.sentences(1)[1]
+    assert merged.id == new and merged.text == f"ความ ยาวพอ {second.text}"
+    assert merged.end_ms == second.end_ms and merged.raw_text == f"{b.raw_text} {second.raw_text}"
+    assert store.undo(1) == new and store.sentences(1)[:2] == [a, b]
+    assert store.undo(1) == first.id and store.sentences(1)[1] == second
+    assert store.redo(1) and store.redo(1) and store.sentences(1)[1] == merged
+
+
+def test_split_and_merge_refuse_what_would_lose_text(store):
+    rows = store.sentences(1)
+    refused = [
+        ("SPLIT_EMPTY", lambda: store.split(rows[0].id, "", rows[0].text)),
+        ("SENTENCE_GONE", lambda: store.split(rows[0].id, "อื่น", "ไป")),
+        ("MERGE_PARTS", lambda: store.merge(rows[4].id, rows[5].id)),
+        ("SENTENCE_GONE", lambda: store.merge(rows[0].id, rows[2].id)),
+        ("SENTENCE_GONE", lambda: store.merge(rows[1].id, rows[0].id)),
+    ]
+    for code, attempt in refused:
+        with pytest.raises(EngineError, match=code):
+            attempt()
+    assert store.sentences(1) == rows
+
+
+def test_a_thousand_random_edits_can_all_be_undone(store):
+    chance = random.Random(7)
+    start = store.sentences(1)
+    raw = {r.id: r.raw_text for r in start}
+    history = [start]
+    for _ in range(1000):
+        rows = store.sentences(1)
+        index = chance.randrange(len(rows))
+        row, action = rows[index], chance.choice("eesmmrur")
+        try:
+            if action == "e":
+                store.edit(row.id, "text", text=f"คำ{chance.random():.6f}", reviewed=False)
+            elif action == "s":
+                cut = chance.randrange(len(row.text) + 1)
+                store.split(row.id, row.text[:cut].strip(), row.text[cut:].strip())
+            elif action == "m":
+                store.merge(row.id, rows[(index + 1) % len(rows)].id)
+            elif action == "r":
+                store.edit(row.id, "review", reviewed=not row.reviewed)
+            else:
+                assert store.undo(1) is None or history.pop()
+        except EngineError as error:
+            assert error.code in ("SPLIT_EMPTY", "MERGE_PARTS", "SENTENCE_GONE")
+            continue
+        now = store.sentences(1)
+        if action == "u":
+            assert now == history[-1]
+        else:
+            history.append(now)
+        assert len({r.id for r in now}) == len(now)
+        assert all(a.end_ms <= b.start_ms for a, b in pairwise(now))
+        assert all(r.raw_text for r in now)
+    assert len(history) > 300
+    for expected in reversed(history[:-1]):
+        store.undo(1)
+        assert store.sentences(1) == expected
+    assert store.undo(1) is None and store.sentences(1) == start
+    assert {r.id: r.raw_text for r in store.sentences(1)} == raw
+    for expected in history[1:]:
+        store.redo(1)
+        assert store.sentences(1) == expected
