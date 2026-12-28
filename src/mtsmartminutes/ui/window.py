@@ -916,7 +916,9 @@ class MainWindow(QMainWindow):
     def _mark_and_next(self, reviewed: bool, unsure: bool) -> None:
         self.editor.flush()
         row = self.editor.row(self.editor.current)
-        if row:
+        if row and reviewed and not (self.editor.shown_text() + row.raw_text).strip():
+            self.say(f'พิมพ์ข้อความก่อน หรือกด "{UNSURE}"')
+        elif row:
             self._save_review(row.id, reviewed, unsure)
             if self.go_next(again=reviewed):
                 self.repeat()  # the next sentence is heard at once

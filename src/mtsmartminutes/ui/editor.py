@@ -228,6 +228,10 @@ class TranscriptEditor(QTextEdit):
             return ""
         return self.document().findBlockByNumber(self._index[self._dirty]).text()
 
+    def shown_text(self) -> str:
+        """The current sentence as it stands on the screen."""
+        return self.document().findBlockByNumber(self._index.get(self._current, -1)).text()
+
     def flush(self) -> None:
         """Hand unsaved typing to Core."""
         self._timer.stop()
@@ -519,6 +523,13 @@ class TranscriptEditor(QTextEdit):
             painter.setPen(QColor(self._theme.line))
             painter.setBrush(QColor(self._theme.page))
             painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+            block = self.document().findBlockByNumber(self._index[self._current])
+            if not block.text() and not block.layout().preeditAreaText():
+                box = self.document().documentLayout().blockBoundingRect(block)
+                box.translate(8, -self.verticalScrollBar().value())
+                painter.setFont(block.charFormat().font())
+                painter.setPen(QColor(self._theme.muted))
+                painter.drawText(box, Qt.AlignmentFlag.AlignVCenter, "พิมพ์ตามที่ได้ยิน")
             painter.end()
         super().paintEvent(event)
 

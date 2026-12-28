@@ -129,6 +129,16 @@ class Store:
         )
         return [Meeting(**row) for row in rows]
 
+    def voice_segments(self, run: int) -> list[tuple[int, int]]:
+        """First sample and length of every stretch in which one known voice speaks."""
+        rows = self._db.execute(
+            "SELECT s.start_sample, s.sample_count FROM segment s "
+            "JOIN part p ON p.current_attempt_id = s.attempt_id "
+            "WHERE p.run_id = ? AND s.speaker_id IS NOT NULL ORDER BY s.start_sample",
+            (run,),
+        )
+        return [tuple(row) for row in rows]
+
     def create_run(self, meeting: int, profile: str, part_minutes: int, settings: str) -> int:
         with self._change() as db:
             return db.execute(

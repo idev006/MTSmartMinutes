@@ -1,6 +1,7 @@
 """Cut a meeting sample, draft its text, and turn the corrected text into a reference.
 
 prepare FILE     five clips and a model draft, opened in the program for checking
+blind RUN        short clips of a run with speakers, to be typed without seeing any draft
 open FOLDER      only the last step of prepare, if the program was running then
 finish FOLDER    scoring audio and text from the sentences checked in the program
 
@@ -12,12 +13,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import wave
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -36,6 +38,11 @@ CLIP_SEC = 120.0
 SEARCH_SEC = 5.0  # an edge may move this far to reach a pause
 GAP_SEC = 1.0
 SAMPLE = "ตัวอย่างวัดความแม่น.wav"  # its name is the title in the program
+
+BLIND = "พิมพ์ตามเสียง 20 ประโยค.wav"
+BLIND_CLIPS = 20
+BLIND_SEC = (3.0, 6.0)  # short enough to remember while typing
+EDGE_SEC = 0.1  # the start and end of a word are quiet
 
 
 def quiet_point(samples: np.ndarray, target: float) -> int:
@@ -116,6 +123,57 @@ def prepare(source: Path) -> Path:
     return open_sample(folder)
 
 
+def choose_turns(
+    turns: list[tuple[float, float]], seen: list[tuple[float, float]] = (), seed: int = 0
+) -> list[tuple[float, float]]:
+    """Short turns by chance, one from each part of the meeting; what was read before is out."""
+    low, high = BLIND_SEC
+    fit = [
+        (start, end)
+        for start, end in turns
+        if low <= end - start <= high and not any(start < b and end > a for a, b in seen)
+    ]
+    if len(fit) < BLIND_CLIPS:
+        raise ValueError(f"only {len(fit)} turns are {low:.0f} to {high:.0f} seconds long")
+    chance, last = random.Random(seed), max(end for _, end in turns)
+    bands: list[list[tuple[float, float]]] = [[] for _ in range(BLIND_CLIPS)]
+    for turn in fit:
+        bands[min(BLIND_CLIPS - 1, int(turn[0] / last * BLIND_CLIPS))].append(turn)
+    chosen = [chance.choice(band) for band in bands if band]
+    rest = [turn for turn in fit if turn not in chosen]
+    return sorted(chosen + chance.sample(rest, BLIND_CLIPS - len(chosen)))
+
+
+def blind(run: int) -> Path:
+    """The turns come from the voices, not from any text, and no text is shown."""
+    config = load_config()
+    with copied_store() as store:
+        source, digest = store.source(store.run(run).meeting_id)
+        turns = [(s / SAMPLE_RATE, (s + n) / SAMPLE_RATE) for s, n in store.voice_segments(run)]
+    reference = Path(config.app.data_dir) / "reference"
+    folder = reference / f"{digest[:12]}-blind"
+    if (folder / "draft.json").exists():
+        raise ValueError(f"{folder} already holds a sample; move it away first")
+    seen = []
+    if (reference / digest[:12] / "draft.json").exists():
+        before = json.loads((reference / digest[:12] / "draft.json").read_text(encoding="utf-8"))
+        seen = [
+            (c["source_start"], c["source_start"] + c["rows"][-1]["end"]) for c in before["clips"]
+        ]
+    folder.mkdir(parents=True, exist_ok=True)
+    media = registry.create_media(config)
+    data = {"id": folder.name, "draft_profile": config.asr.profile, "title": BLIND, "clips": []}
+    for number, (start, end) in enumerate(choose_turns(turns, seen), 1):
+        begin = max(0.0, start - EDGE_SEC)
+        samples = media.load(source, begin, end - begin + EDGE_SEC)
+        name = f"clip-{number}.wav"
+        write_wav(folder / name, samples)
+        rows = [{"start": 0.0, "end": len(samples) / SAMPLE_RATE, "text": ""}]
+        data["clips"].append({"file": name, "source_start": round(begin, 2), "rows": rows})
+    (folder / "draft.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return open_sample(folder)
+
+
 def open_sample(folder: Path) -> Path:
     """Join the clips into one recording and open it with the draft; each clip is one part."""
     draft = json.loads((folder / "draft.json").read_text(encoding="utf-8"))
@@ -128,18 +186,20 @@ def open_sample(folder: Path) -> Path:
         spans = [TextSpan(offset + r["start"], offset + r["end"], r["text"]) for r in clip["rows"]]
         parts.append((start, len(audio), spans))
         start += len(audio)
-    write_wav(folder / SAMPLE, np.concatenate(clips))
+    recording = folder / draft.get("title", SAMPLE)
+    write_wav(recording, np.concatenate(clips))
     core = CoreEngine(load_config())
     try:
         profile = draft["draft_profile"]
-        draft["run"] = core.import_transcript(folder / SAMPLE, profile, parts).result()
+        draft["run"] = core.import_transcript(recording, profile, parts).result()
     finally:
         core.close()
     (folder / "draft.json").write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
-    return folder / SAMPLE
+    return recording
 
 
-def checked_sentences(run: int) -> list[Sentence]:
+@contextmanager
+def copied_store():
     """Read from a copy, so the program may stay open."""
     source = Path(load_config().app.data_dir) / "mtsm.db"
     with tempfile.TemporaryDirectory(dir=source.parent) as folder:
@@ -150,7 +210,12 @@ def checked_sentences(run: int) -> list[Sentence]:
         ):
             original.backup(copy)
         with closing(Store(target)) as store:
-            return store.sentences(run)
+            yield store
+
+
+def checked_sentences(run: int) -> list[Sentence]:
+    with copied_store() as store:
+        return store.sentences(run)
 
 
 def leave_out_guesses(rows: list[Sentence]) -> list[Sentence]:
@@ -173,7 +238,10 @@ def finish(folder: Path) -> Path:
     left = sum(not (row.reviewed or row.unsure) for row in rows)
     if left:
         raise ValueError(f"{left} sentences have not been checked yet")
-    audio = read_wav(folder / SAMPLE)
+    empty = sum(row.reviewed and not row.text.strip() for row in rows)
+    if empty:
+        raise ValueError(f"{empty} sentences are marked correct but have no text")
+    audio = read_wav(folder / draft.get("title", SAMPLE))
     rows = leave_out_guesses(rows)
     joined, lines = [], []
     for part in range(len(draft["clips"])):
@@ -197,9 +265,14 @@ def finish(folder: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="reference_sample")
     commands = parser.add_subparsers(required=True)
-    for name, handler in (("prepare", prepare), ("open", open_sample), ("finish", finish)):
+    for name, handler, kind in (
+        ("prepare", prepare, Path),
+        ("blind", blind, int),
+        ("open", open_sample, Path),
+        ("finish", finish, Path),
+    ):
         command = commands.add_parser(name)
-        command.add_argument("path", type=Path)
+        command.add_argument("path", type=kind, metavar="RUN" if kind is int else "PATH")
         command.set_defaults(handler=handler)
     args = parser.parse_args(argv)
     try:

@@ -13,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from mtsmartminutes.core.config import parse_config
+from mtsmartminutes.core.contracts import TextSpan
 from mtsmartminutes.core.jobs import CoreEngine
 from mtsmartminutes.ui import motion
 from mtsmartminutes.ui.editor import PAGE_MARGIN, TranscriptEditor
@@ -534,3 +535,20 @@ def test_the_program_opens_what_was_worked_on_last(open_window, wav, tmp_path, m
     window = open_window()
     until(lambda: completed(window))
     assert window.run.id == 3 and window.speaker.isVisibleTo(window)
+
+
+def test_an_empty_sentence_is_typed_before_it_is_correct(open_window, wav):
+    window = open_window()
+    parts = [(0, 48000, [TextSpan(0, 3, "")]), (48000, 48000, [TextSpan(3, 6, "")])]
+    window.core.import_transcript(wav, "fake", parts).result()
+    window._reload_meetings(select=1)
+    until(lambda: completed(window))
+    first, second = (row.id for row in window.editor.rows)
+    window.editor.go_to(first)
+    QTest.keyClick(window.editor, Qt.Key.Key_Return)
+    assert window.editor.current == first and "พิมพ์ข้อความก่อน" in window.toast.text()
+    QTest.keyClicks(window.editor, "abc")
+    QTest.keyClick(window.editor, Qt.Key.Key_Return)
+    assert window.editor.current == second
+    until(lambda: window.core.sentences(1).result()[0].reviewed)
+    assert window.core.sentences(1).result()[0].text == "abc"

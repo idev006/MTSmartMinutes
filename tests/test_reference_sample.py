@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import numpy as np
@@ -94,3 +95,44 @@ def test_unchecked_sentences_are_refused(folder):
         sample.finish(folder)
     with pytest.raises(ValueError, match="already"):
         sample.open_sample(folder)
+
+
+def test_turns_are_chosen_over_the_whole_meeting_without_what_was_read():
+    turns = [(float(t), t + 4.0) for t in range(0, 4000, 10)] + [(5.0, 25.0), (4000.0, 4001.0)]
+    chosen = sample.choose_turns(turns, seen=[(0.0, 1000.0)])
+    assert len(set(chosen)) == sample.BLIND_CLIPS and chosen == sorted(chosen)
+    assert chosen[0][0] >= 1000 and all(3 <= end - start <= 6 for start, end in chosen)
+    assert max(b[0] - a[0] for a, b in zip(chosen, chosen[1:], strict=False)) < 500
+    assert chosen == sample.choose_turns(turns, seen=[(0.0, 1000.0)])  # can be repeated
+    with pytest.raises(ValueError, match="only 1"):
+        sample.choose_turns(turns[:1])
+
+
+def test_a_blind_sample_shows_no_text_and_needs_some(tmp_path, config_data, wav, monkeypatch):
+    config_data["app"]["data_dir"] = str(tmp_path / "data")
+    config = parse_config(config_data)
+    monkeypatch.setattr(sample, "load_config", lambda: config)
+    monkeypatch.setattr(sample, "BLIND_CLIPS", 2)
+    monkeypatch.setattr(sample, "BLIND_SEC", (3.0, 8.0))
+    core = CoreEngine(config)
+    run = core.start_run(core.import_media(wav).result(), "fake", 5, 2).result()
+    while core.run(run).result().state != "completed":
+        time.sleep(0.05)
+    core.close()
+    folder = sample.blind(run).parent
+    core = CoreEngine(config)
+    try:
+        blind = core.meetings().result()[0]
+        rows = core.sentences(blind.run_id).result()
+        assert blind.title == Path(sample.BLIND).stem and [r.text for r in rows] == ["", ""]
+        assert all(3000 <= r.end_ms - r.start_ms <= 8300 for r in rows)
+        core.edit_text(rows[0].id, "หนึ่ง").result()
+        for row in rows:
+            core.set_review(row.id, True, False).result()
+        with pytest.raises(ValueError, match="no text"):
+            sample.finish(folder)
+        core.set_review(rows[1].id, False, True).result()
+        sample.finish(folder)
+    finally:
+        core.close()
+    assert (folder / "score.txt").read_text(encoding="utf-8") == "หนึ่ง"
