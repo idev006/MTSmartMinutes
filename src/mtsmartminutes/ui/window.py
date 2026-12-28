@@ -525,11 +525,12 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "MTSmartMinutes", error_text(code))
 
     def confirm(self, title: str, question: str, yes: str, no: str) -> bool:
-        """The buttons say what they do."""
+        """The buttons say what they do; Enter and Esc choose the one that changes nothing."""
         box = QMessageBox(QMessageBox.Icon.NoIcon, title, question, parent=self)
         accept = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
-        box.setDefaultButton(accept)
-        box.setEscapeButton(box.addButton(no, QMessageBox.ButtonRole.RejectRole))
+        stay = box.addButton(no, QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay)
+        box.setEscapeButton(stay)
         box.exec()
         return box.clickedButton() is accept
 

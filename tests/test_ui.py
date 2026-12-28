@@ -573,7 +573,7 @@ def test_checking_goes_on_where_it_stopped(open_window, wav, monkeypatch):
 
 
 def test_doubtful_sentences_can_be_checked_first(open_window, wav, monkeypatch):
-    window = open_window(doubt=0.5)
+    window = open_window(doubt=0.6)
     spoken(window, wav, monkeypatch, people=None)
     rows = window.editor.rows
     doubtful = [r.id for r in rows if r.doubtful]
@@ -668,6 +668,20 @@ def test_a_long_file_name_does_not_widen_the_window(open_window, wav, monkeypatc
     window.resize(1000, 650)
     QApplication.processEvents()
     assert window.width() < 1200 and window.title.width() < 700  # the name alone needs 1200
+
+
+def test_enter_in_a_question_changes_nothing(app, monkeypatch):
+    chosen = []
+
+    def press_enter(box):
+        chosen.append(box.defaultButton().text())
+        box.show()
+        box.defaultButton().click()
+
+    monkeypatch.setattr(QMessageBox, "exec", press_enter)
+    parent = QWidget()
+    assert not MainWindow.confirm(parent, "t", "q", "ถอดเสียงใหม่", "เก็บของเดิมไว้")
+    assert chosen == ["เก็บของเดิมไว้"]
 
 
 def test_closing_while_transcribing_asks(open_window, wav, monkeypatch):

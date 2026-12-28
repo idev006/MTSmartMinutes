@@ -92,7 +92,7 @@ class Speaker:
         return self.name or f"ผู้พูด {self.letter}"
 
 
-DOUBTFUL = 0.3  # from here on a sentence is worth checking first (doc/benchmarks.md)
+DOUBTFUL = 0.5  # from here on a sentence is worth checking first (doc/benchmarks.md)
 
 
 @dataclass(frozen=True)

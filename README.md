@@ -8,12 +8,20 @@
 ต้องมี Python 3.12 ขึ้นไป และ FFmpeg ใน PATH
 
 ```powershell
+py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-.venv\Scripts\python.exe -m pip install -e ".[dev,whisper]"
+.venv\Scripts\python.exe -m pip install -c constraints.txt -e ".[dev,whisper]"
 git config core.hooksPath .githooks
 ```
 
 บรรทัดแรกและ `whisper` ใช้เฉพาะโปรไฟล์ `accurate` โปรไฟล์อื่นติดตั้งแค่ `.[dev]` ก็พอ
+ข้อมูลทั้งหมดเก็บใน `F:/MTSmartMinutes-data` ถ้าเครื่องไม่มีไดรฟ์นี้ ให้สร้าง `config/user.toml` ก่อนเปิดโปรแกรม:
+
+```toml
+[app]
+data_dir = "D:/MTSmartMinutes-data"
+```
+
 โมเดลดาวน์โหลดเองครั้งแรก ไปที่ `<data_dir>/models`
 
 โมเดลแยกผู้พูดต้องวางเองครั้งเดียว จากหน้า releases ของ [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases)
@@ -41,6 +49,7 @@ git config core.hooksPath .githooks
 เปิดหรือลากไฟล์เสียงมาวาง ตรวจแก้ระหว่างที่ยังถอดอยู่ได้ การแก้บันทึกเองหลังหยุดพิมพ์ 1 วินาที
 กด Enter เมื่อประโยคถูกต้องเพื่อไปประโยคถัดไป กด Ctrl+Enter กลางประโยคเพื่อแยก กด Backspace ที่ต้นประโยคหรือ Delete ที่ท้ายประโยคเพื่อรวม และ Ctrl+Z เพื่อย้อนกลับ
 โปรแกรมบอกว่าใครพูด: กด "ผู้พูด" เพื่อฟังเสียงแต่ละคนและตั้งชื่อครั้งเดียวทั้งเอกสาร ประโยคที่ผิดคนกดชื่อบนการ์ดหรือ Alt+1 ถึง Alt+9
+ฟังไม่ออกกด F10 ฟังซ้ำกด F9 และกด "ตรวจที่น่าสงสัยก่อน" เพื่อเริ่มจากประโยคที่โปรแกรมไม่มั่นใจ
 ปิดโปรแกรมระหว่างถอดแล้วเปิดใหม่ กด "ถอดเสียงต่อ" ได้ ข้อมูลอยู่ใน `<data_dir>/mtsm.db`
 
 ## ตั้งค่าและเปลี่ยนโมเดล
