@@ -61,9 +61,6 @@ class Player(QObject):
         self._player.setPosition(position)
         self.moved.emit(position)
 
-    def resume(self) -> None:
-        self._player.play()
-
     def pause(self) -> None:
         self._player.pause()
 

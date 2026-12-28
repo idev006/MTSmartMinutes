@@ -1,7 +1,8 @@
 """Deterministic engine for tests: one span per whole second of audio.
 
-Options: `delay` seconds per call; `fail_at` or `die_at` a call number, only while the file
-`once` does not exist, to imitate a bad segment or a process that is killed.
+Options: `delay` seconds per call; `fail_at` or `die_at` a call number, every time or, with
+the path `once`, only while that file does not exist, to imitate a
+bad segment or a process that is killed.
 """
 
 from __future__ import annotations
@@ -28,8 +29,10 @@ class FakeAsr:
         time.sleep(self._options.get("delay", 0))
         call, self._calls = self._calls, self._calls + 1
         for kind in ("fail_at", "die_at"):
-            if self._options.get(kind) == call and not Path(self._options["once"]).exists():
-                Path(self._options["once"]).touch()
+            once = self._options.get("once")
+            if self._options.get(kind) == call and not (once and Path(once).exists()):
+                if once:
+                    Path(once).touch()
                 if kind == "die_at":
                     os._exit(1)
                 raise RuntimeError("imitated failure")

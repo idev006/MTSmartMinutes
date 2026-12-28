@@ -70,6 +70,7 @@ ALTER TABLE block ADD COLUMN speaker_unsure INTEGER NOT NULL DEFAULT 0;
 """
 MIGRATIONS = [_SCHEMA_1, _SCHEMA_2]
 _EDITABLE = ("text", "reviewed", "unsure", "speaker_id", "speaker_unsure")
+_ENDED = ("completed", "incomplete")
 _TIMES = ("start_ms", "end_ms", "start_estimated", "end_estimated")
 _STATE = (*_EDITABLE, *_TIMES, "active")
 
@@ -298,8 +299,9 @@ class Store:
                 attempt,
             )["n"]
             db.execute(
-                "UPDATE attempt SET state = ? WHERE id = ?",
-                ("running" if left else "done", attempt),
+                "UPDATE attempt SET state = CASE WHEN ? = 0 THEN 'done' "
+                "WHEN state = 'failed' THEN 'failed' ELSE 'running' END WHERE id = ?",
+                (left, attempt),
             )
 
     def fail_part(self, run: int, part: int, code: str) -> None:
@@ -385,6 +387,9 @@ class Store:
             "WHERE p.run_id = ? AND b.speaker_id = ? AND b.active",
             (run, speaker),
         ).fetchall()
+        # Sentences still to come belong to the voice as it was found.
+        if self._one("SELECT state FROM run WHERE id = ?", run)["state"] not in _ENDED:
+            raise EngineError("JOIN_LATER")
         changes = {}
         for row in rows:
             before = {name: row[name] for name in _EDITABLE}
@@ -519,8 +524,19 @@ class _Transaction:
         self._db.execute("BEGIN IMMEDIATE")
         return self._db
 
-    def __exit__(self, kind, *_) -> None:
-        self._db.execute("COMMIT" if kind is None else "ROLLBACK")
+    def __exit__(self, kind, error, _trace) -> None:
+        if kind is None:
+            try:
+                self._db.execute("COMMIT")
+                return
+            except sqlite3.Error as problem:
+                error = problem
+        if self._db.in_transaction:  # a full disk has already ended it
+            self._db.execute("ROLLBACK")
+        if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+            raise EngineError("DISK_FULL") from error
+        if kind is None:
+            raise error
 
 
 def _ms(samples: int) -> int:

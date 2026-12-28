@@ -54,6 +54,7 @@ class _Active:
     process: multiprocessing.Process
     stop: object
     outcome: str | None = None
+    warning: str | None = None
     cancelled: bool = False
     timer: threading.Timer | None = field(default=None)
 
@@ -63,13 +64,20 @@ class CoreEngine:
         self.config = config
         self._on_event = on_event
         self._data = Path(config.app.data_dir)
-        self._data.mkdir(parents=True, exist_ok=True)
+        try:
+            self._data.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise EngineError("DATA_DIR") from error
         self._lock = _lock(self._data / "mtsm.lock")
         self._log_handler = _open_log(self._data / "logs")
         self._active: _Active | None = None
         self._deaths = 0
         self._closing = False
+        registry.check(config)
+        for left in (self._data / "cache").glob("*.partial"):  # a stopped preparation
+            left.unlink(missing_ok=True)
         self._thread = ThreadPoolExecutor(1, "core")
+        self._files = ThreadPoolExecutor(1, "files")  # reading a large file takes a while
         try:
             self._store: Store = self._thread.submit(Store, self._data / "mtsm.db").result()
         except BaseException:
@@ -80,6 +88,7 @@ class CoreEngine:
 
     def close(self) -> None:
         """Stop work at once; an unfinished run can be resumed later."""
+        self._files.shutdown(wait=False, cancel_futures=True)
         self._thread.submit(self._shut_down).result()
         self._thread.shutdown()
         self._release()
@@ -103,7 +112,12 @@ class CoreEngine:
         return list(self.config.asr.profiles)
 
     def import_media(self, path: Path) -> Future[int]:
-        return self._thread.submit(self._import, path)
+        def add() -> int:
+            digest = self._check(path)
+            store = lambda: self._store.add_meeting(path.resolve(), digest)  # noqa: E731
+            return self._thread.submit(store).result()
+
+        return self._files.submit(add)
 
     def meetings(self) -> Future[list[Meeting]]:
         return self._thread.submit(lambda: self._store.meetings())
@@ -183,7 +197,14 @@ class CoreEngine:
 
     def ensure_audio(self, meeting: int) -> Future[Path]:
         """Audio for playback, never with noise reduction."""
-        return self._thread.submit(self._audio, meeting)
+
+        def prepare() -> Path:
+            source, digest = self._thread.submit(lambda: self._store.source(meeting)).result()
+            cache = self._cache(digest, denoise=False)
+            worker.ensure_cache(self.config, source, digest, cache, denoise=False)
+            return cache
+
+        return self._files.submit(prepare)
 
     def export(self, run: int, kind: str, path: Path) -> Future[None]:
         return self._thread.submit(
@@ -194,18 +215,21 @@ class CoreEngine:
 
     # Work on the core thread
 
-    def _import(self, path: Path) -> int:
+    def _check(self, path: Path) -> str:
+        """The hash of a file that has sound."""
         if not path.is_file():
             raise EngineError("SOURCE_MISSING")
         try:
-            samples = registry.create_media(self.config).load(path, 0.0, 1.0)
+            media = registry.create_media(self.config)
+            # Sound may begin later than the picture.
+            sound = len(media.load(path, 0.0, 1.0)) or media.describe(path)[0]
         except FileNotFoundError as error:
             raise EngineError("FFMPEG_MISSING") from error
         except RuntimeError as error:
             raise EngineError("MEDIA_UNREADABLE") from error
-        if not len(samples):
+        if not sound:
             raise EngineError("MEDIA_UNREADABLE")
-        return self._store.add_meeting(path.resolve(), sha256(path))
+        return sha256(path)
 
     def _start(self, meeting: int, profile: str, part_minutes: int, people: int | None) -> int:
         settings = self._settings(profile, part_minutes, people)
@@ -221,7 +245,8 @@ class CoreEngine:
         return json.dumps(settings, ensure_ascii=False)
 
     def _import_transcript(self, path: Path, profile: str, parts: list) -> int:
-        run = self._store.create_run(self._import(path), profile, 5, self._settings(profile, 5))
+        meeting = self._store.add_meeting(path.resolve(), self._check(path))
+        run = self._store.create_run(meeting, profile, 5, self._settings(profile, 5))
         self._store.save_plan(run, [[(start, count)] for start, count, _ in parts])
         for number, (_, _, spans) in enumerate(parts):
             self._store.save_segment(run, number, 0, spans)
@@ -229,7 +254,8 @@ class CoreEngine:
         return run
 
     def _resume(self, run: int) -> None:
-        if self._store.run(run).state in ("queued", "running", "completed"):
+        state = self._store.run(run).state
+        if state in ("queued", "completed") or (self._active and self._active.run == run):
             return
         self._store.reopen_failed(run)
         self._deaths = 0
@@ -240,7 +266,8 @@ class CoreEngine:
     def _cancel(self, run: int) -> None:
         active = self._active
         if active is None or active.run != run:
-            if self._store.run(run).state == "queued":
+            # "running" without a process: its end could not be saved, for example on a full disk.
+            if self._store.run(run).state in ("queued", "running"):
                 self._store.set_state(run, "cancelled")
                 self._changed(run)
             return
@@ -315,6 +342,8 @@ class CoreEngine:
         match message:
             case worker.Stage(name, share):
                 self._on_event(StageChanged(run, name, share))
+            case worker.AudioShort():
+                active.warning = "AUDIO_SHORT"
             case worker.PartsPlanned(parts, who):
                 self._store.save_plan(run, parts, who)
                 self._changed(run)
@@ -345,7 +374,7 @@ class CoreEngine:
         run = active.run
         if active.outcome == "finished":
             done = all(part.state == "done" for part in self._store.run(run).parts)
-            self._finish(run, "completed" if done else "incomplete")
+            self._finish(run, "completed" if done else "incomplete", active.warning)
         elif active.outcome:
             self._finish(run, "failed", active.outcome)
         elif active.cancelled:
@@ -379,12 +408,6 @@ class CoreEngine:
     def _cache(self, digest: str, denoise: bool) -> Path:
         name = f"{digest}{'-denoised' if denoise else ''}-v{_CACHE_VERSION}.wav"
         return self._data / "cache" / name
-
-    def _audio(self, meeting: int) -> Path:
-        source, digest = self._store.source(meeting)
-        cache = self._cache(digest, denoise=False)
-        worker.ensure_cache(self.config, source, digest, cache, denoise=False)
-        return cache
 
     def _changed(self, run: int) -> None:
         self._on_event(RunChanged(run))

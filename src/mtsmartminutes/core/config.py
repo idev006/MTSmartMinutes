@@ -31,6 +31,8 @@ class AudioConfig:
     def __post_init__(self) -> None:
         if not 2 <= self.max_segment_sec <= 30:
             raise ConfigError("audio.max_segment_sec must be between 2 and 30")
+        if self.silence_dbfs >= 0:
+            raise ConfigError("audio.silence_dbfs must be below 0")
         if not 1 <= self.part_minutes <= 60:
             raise ConfigError("audio.part_minutes must be between 1 and 60")
 

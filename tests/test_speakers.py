@@ -1,17 +1,20 @@
 """Who speaks when: grouping voices, cutting at changes, storing, naming and exporting."""
 
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from test_core_engine import open_core, wait  # noqa: F401
 
 from mtsmartminutes.core import store as store_module
+from mtsmartminutes.core import worker
 from mtsmartminutes.core.config import AppConfig, load_config
 from mtsmartminutes.core.contracts import SAMPLE_RATE, EngineError, TextSpan, Turn
-from mtsmartminutes.core.registry import create_diarizer, create_exporter
+from mtsmartminutes.core.registry import create_diarizer, create_exporter, create_media
 from mtsmartminutes.core.store import Store
 from mtsmartminutes.core.worker import one_voice_each
 from mtsmartminutes.engines.diarization.cluster import assign
@@ -77,6 +80,7 @@ def filled(tmp_path):
     store.save_plan(run, [segments], who)
     for i in range(4):
         store.save_segment(run, 0, i, [TextSpan(i, i + 1, f"คำ{i}")])
+    store.set_state(run, "completed")
     yield store, run
     store.close()
 
@@ -179,7 +183,7 @@ def test_core_finds_speakers_and_cuts_between_them(open_core, wav):  # noqa: F81
     assert [s.title for s in view.speakers] == ["ผู้พูด A", "ผู้พูด B", "ผู้พูด C"]
     order = {s.id: s.seq for s in view.speakers}
     for row in core.sentences(run).result():  # the fake engine changes every seven seconds
-        assert order[row.speaker_id] == row.start_ms // 7000 % 3
+        assert order[row.speaker_id] == round(row.start_ms / 7000) % 3
 
 
 def test_without_speakers_nothing_changes(open_core, wav):  # noqa: F811
@@ -191,11 +195,74 @@ def test_without_speakers_nothing_changes(open_core, wav):  # noqa: F811
 
 def test_stopping_while_listening_for_speakers_and_starting_again(open_core, wav):  # noqa: F811
     core = open_core()
+    listening = threading.Event()
+    core._on_event = lambda e: getattr(e, "stage", "") == "speakers" and listening.set()
     run = core.start_run(core.import_media(wav).result(), "fake", 1, 0).result()
+    assert listening.wait(30)
     core.cancel_run(run).result()
-    wait(core, run, "cancelled", "completed")
+    assert wait(core, run, "cancelled").parts == ()
     core.resume_run(run).result()
     assert len(wait(core, run, "completed").speakers) == 2
+
+
+def test_a_word_inside_the_turn_of_someone_else_moves_no_borders():
+    turns = [
+        Turn(96 * SECOND, 102 * SECOND, 0),
+        Turn(97 * SECOND, 97 * SECOND + 3200, 1),
+        Turn(99 * SECOND, 99 * SECOND + 3200, 1),
+        Turn(101 * SECOND, 104 * SECOND, 1),
+    ]
+    first, second = one_voice_each(turns, 104 * SECOND)
+    assert first.end == second.start == 101.5 * SECOND
+
+
+def test_blips_make_no_turns_and_turns_never_overlap():
+    turns = [
+        Turn(0, 10 * SECOND, 0),
+        Turn(10 * SECOND + 800, 10 * SECOND + 1200, 1),  # 25 ms
+        Turn(11 * SECOND, 11 * SECOND + 4800, 2),  # a short answer
+        Turn(12 * SECOND, 20 * SECOND, 0),
+    ]
+    stretches = one_voice_each(turns, 20 * SECOND)
+    assert [t.speaker for t in stretches] == [0, 2, 0]
+    assert all(a.end == b.start for a, b in zip(stretches, stretches[1:], strict=False))
+
+
+def test_the_cut_between_two_people_is_in_the_pause(config, wav):
+    media = create_media(config)
+    sound = media.read_cache(wav, 0, media.length(wav))
+    edge = next(c[0] for c in media.plan(wav, 0, len(sound))[1:])  # a known pause
+    turns = [Turn(0, edge - 9000, 0), Turn(edge + 5000, len(sound), 1)]
+    first, _ = one_voice_each(turns, len(sound), lambda a, b: media.quietest(wav, a, b))
+    assert not np.any(sound[first.end - 1600 : first.end + 1600])
+
+
+def test_nobody_heard_is_not_a_certain_speaker(config, wav, tmp_path, monkeypatch):
+    nobody = SimpleNamespace(turns=lambda *a: [])
+    monkeypatch.setattr(worker.registry, "create_diarizer", lambda c: nobody)
+    job = SimpleNamespace(cache=wav, people=0, part_minutes=5, config=config)
+    pipe = SimpleNamespace(send=lambda m: None)
+    plan = worker._plan(pipe, threading.Event(), job, create_media(config))
+    assert plan.who and not any(sure for _, sure in plan.who.values())
+
+
+def test_speakers_are_not_joined_while_text_is_missing(filled):
+    store, run = filled
+    store.set_state(run, "cancelled")
+    a, b = store.run(run).speakers
+    with pytest.raises(EngineError, match="JOIN_LATER"):
+        store.join_speakers(b.id, a.id)
+
+
+def test_a_long_speech_gets_a_time_every_minute(tmp_path):
+    store = Store(tmp_path / "a.db")
+    run = store.create_run(store.add_meeting(tmp_path / "m.wav", "x"), "fake", 5, "{}")
+    store.save_plan(run, [[(0, 200 * SECOND)]], {0: (0, True)})
+    store.save_segment(run, 0, 0, [TextSpan(i * 10, i * 10 + 9, "คำ") for i in range(20)])
+    create_exporter("txt").write(tmp_path / "o.txt", store.run(run), store.sentences(run))
+    store.close()
+    blocks = (tmp_path / "o.txt").read_text(encoding="utf-8").split("\n\n")
+    assert [b[1:9] for b in blocks] == ["00:00:00", "00:01:00", "00:02:00", "00:03:00"]
 
 
 def test_missing_models_are_named(config, tmp_path):

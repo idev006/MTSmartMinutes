@@ -1,6 +1,7 @@
 """Thai lines break between words, and only on screen."""
 
 import os
+import time
 
 import pytest
 
@@ -98,6 +99,9 @@ def test_a_new_window_width_is_laid_out_again(app):
     editor = show([MARKED.replace("|", "") * 3], 1300)
     ((_, wide),) = line_starts(editor)
     editor.resize(700, 700)
-    QTest.qWait(400)
-    ((shown, narrow),) = line_starts(editor)
+    end = time.monotonic() + 20
+    narrow = wide
+    while len(narrow) <= len(wide) and time.monotonic() < end:
+        QTest.qWait(50)
+        ((shown, narrow),) = line_starts(editor)
     assert len(narrow) > len(wide) and set(narrow) <= starts(shown)

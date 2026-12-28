@@ -2,11 +2,11 @@
 
 import importlib.util
 import json
-import time
 from pathlib import Path
 
 import numpy as np
 import pytest
+from test_core_engine import wait
 
 from mtsmartminutes.core.config import parse_config
 from mtsmartminutes.core.jobs import CoreEngine
@@ -116,8 +116,7 @@ def test_a_blind_sample_shows_no_text_and_needs_some(tmp_path, config_data, wav,
     monkeypatch.setattr(sample, "BLIND_SEC", (3.0, 8.0))
     core = CoreEngine(config)
     run = core.start_run(core.import_media(wav).result(), "fake", 5, 2).result()
-    while core.run(run).result().state != "completed":
-        time.sleep(0.05)
+    wait(core, run, "completed")
     core.close()
     folder = sample.blind(run).parent
     core = CoreEngine(config)

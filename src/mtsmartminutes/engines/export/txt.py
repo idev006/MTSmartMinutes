@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from itertools import groupby
 from pathlib import Path
 
-from mtsmartminutes.core.contracts import Part, Run, Sentence, clock
+from mtsmartminutes.core.contracts import EngineError, Part, Run, Sentence, clock
+
+_PARAGRAPH_MS = 60_000  # a long speech gets a new time after this
 
 
 def _time(ms: int, estimated: bool) -> str:
@@ -26,8 +27,13 @@ class TxtExporter:
     def write(self, path: Path, run: Run, sentences: list[Sentence]) -> None:
         text = _by_speaker(run, sentences) if run.speakers else _by_sentence(run, sentences)
         partial = path.with_name(path.name + ".partial")
-        partial.write_text(text + "\n", encoding="utf-8")
-        partial.replace(path)
+        try:
+            partial.write_text(text + "\n", encoding="utf-8")
+            partial.replace(path)
+        except PermissionError as error:
+            raise EngineError("EXPORT_LOCKED") from error
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def _by_sentence(run: Run, sentences: list[Sentence]) -> str:
@@ -43,20 +49,29 @@ def _by_sentence(run: Run, sentences: list[Sentence]) -> str:
 
 def _by_speaker(run: Run, sentences: list[Sentence]) -> str:
     names = {speaker.id: speaker.title for speaker in run.speakers}
+    paragraphs: list[list[Sentence]] = []
+    blocks: list[str] = []
+
+    def close() -> None:
+        for turn in paragraphs:
+            start = "~" * turn[0].start_estimated + clock(turn[0].start_ms // 1000)[:8]
+            who = names.get(turn[0].speaker_id, "ไม่ทราบผู้พูด")
+            blocks.append(f"[{start}] {who}: {' '.join(_text(s) for s in turn)}")
+        paragraphs.clear()
+
     # A turn may continue in the next part, but not over a part that is not finished.
-    items: list[Sentence | Part] = []
     for part in run.parts:
-        items += [s for s in sentences if s.part == part.seq]
-        items += [part] if part.state != "done" else []
-    blocks = []
-    for who, turn in groupby(items, lambda i: -1 if isinstance(i, Part) else i.speaker_id):
-        turn = list(turn)
-        if who == -1:
-            blocks += [_missing(part) for part in turn]
-            continue
-        start = clock(turn[0].start_ms // 1000)[:8]
-        text = " ".join(_text(s) for s in turn)
-        blocks.append(f"[{start}] {names.get(who, 'ไม่ทราบผู้พูด')}: {text}")
+        for s in (s for s in sentences if s.part == part.seq):
+            first = paragraphs[-1][0] if paragraphs else None
+            same = first is not None and first.speaker_id == s.speaker_id
+            if same and s.start_ms - first.start_ms < _PARAGRAPH_MS:
+                paragraphs[-1].append(s)
+            else:
+                paragraphs.append([s])
+        if part.state != "done":
+            close()
+            blocks.append(_missing(part))
+    close()
     return "\n\n".join(blocks)
 
 

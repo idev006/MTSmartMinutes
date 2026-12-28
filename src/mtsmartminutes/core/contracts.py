@@ -173,6 +173,16 @@ class MediaEngine(Protocol):
         """Save the audio as mono 16 kHz PCM; `target` appears only when it is complete."""
         ...
 
+    def quietest(self, cache: Path, start: int, end: int) -> int:
+        """The sample between these two where a cut does the least harm."""
+        ...
+
+    def is_whole(self, cache: Path) -> bool: ...
+
+    def describe(self, source: Path) -> tuple[bool, float | None]:
+        """Whether there is sound, and the seconds that the file claims, if it does."""
+        ...
+
     def read_cache(self, cache: Path, start_sample: int, count: int) -> np.ndarray: ...
 
     def length(self, cache: Path) -> int:

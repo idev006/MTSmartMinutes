@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from mtsmartminutes.core.config import DiarizationConfig
 from mtsmartminutes.core.contracts import SAMPLE_RATE, Turn
 
+DELAY = 0.2  # long enough to be stopped by a test
+
 
 class FakeDiarizer:
     def turns(self, read, total, people=0, progress=lambda share: True) -> list[Turn] | None:
-        if not progress(0.5):
-            return None
+        for step in range(4):
+            time.sleep(DELAY)
+            if not progress(step / 4):
+                return None
         size = 7 * SAMPLE_RATE
         starts = range(0, total, size)
         return [

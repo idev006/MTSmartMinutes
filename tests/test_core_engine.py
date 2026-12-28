@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from mtsmartminutes.core import jobs
-from mtsmartminutes.core.config import parse_config
+from mtsmartminutes.core import jobs, registry
+from mtsmartminutes.core.config import ConfigError, parse_config
 from mtsmartminutes.core.contracts import EngineError, TextSpan
 from mtsmartminutes.core.store import Store
-from mtsmartminutes.core.worker import make_parts
+from mtsmartminutes.core.worker import ensure_cache, make_parts
 
 MINUTE = 60 * 16_000
 
@@ -45,8 +45,19 @@ def wait(core, run, *states, seconds=40):
         view = core.run(run).result()
         if view.state in states:
             return view
+        if view.state in ("failed", "completed", "incomplete"):
+            raise AssertionError(f"ended as {view.state} {view.error_code}")
         time.sleep(0.05)
     raise AssertionError(f"still {view.state}")
+
+
+def first_text(core, run, seconds=40):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if rows := core.sentences(run).result():
+            return rows
+        time.sleep(0.05)
+    raise AssertionError(f"no text, {core.run(run).result().state}")
 
 
 def finished_run(core, wav):
@@ -104,8 +115,7 @@ def test_undo_and_redo_survive_reopening(open_core, wav):
 def test_cancel_keeps_results_and_resume_matches_an_uninterrupted_run(open_core, wav):
     core = open_core(delay=0.25)
     run = core.start_run(core.import_media(wav).result(), "fake", 1).result()
-    while not core.sentences(run).result():
-        time.sleep(0.05)
+    first_text(core, run)
     core.cancel_run(run).result()
     stopped = wait(core, run, "cancelled")
     kept = core.sentences(run).result()
@@ -121,13 +131,15 @@ def test_cancel_keeps_results_and_resume_matches_an_uninterrupted_run(open_core,
 def test_closing_mid_run_can_be_resumed(open_core, wav):
     core = open_core(delay=0.25)
     run = core.start_run(core.import_media(wav).result(), "fake", 1).result()
-    while not core.sentences(run).result():
-        time.sleep(0.05)
+    first_text(core, run)
     core.close()
     core = open_core()
     assert core.run(run).result().state == "interrupted"
     core.resume_run(run).result()
     assert wait(core, run, "completed").progress == 1
+    other, _ = finished_run(core, wav)
+    texts = [[(s.start_ms, s.text) for s in core.sentences(r).result()] for r in (run, other)]
+    assert texts[0] == texts[1]
 
 
 @pytest.mark.parametrize("how", ["fail_at", "die_at"])
@@ -144,6 +156,115 @@ def test_one_bad_part_does_not_stop_the_others(open_core, wav, tmp_path, how):
     wait(core, run, "completed")
     ids = [s.id for s in core.sentences(run).result()]
     assert set(ids) > {s.id for s in kept} and len(ids) == len(set(ids))
+
+
+def test_one_bad_segment_does_not_hide_the_rest_of_its_part(open_core, wav):
+    core = open_core(fail_at=1)
+    run = core.start_run(core.import_media(wav).result(), "fake", 5).result()
+    view = wait(core, run, "incomplete")
+    assert view.parts[0].state == "failed" and 0.7 < view.progress < 1
+    before = len(core.sentences(run).result())
+    core.resume_run(run).result()  # only that one, which is now the first call
+    assert wait(core, run, "completed").progress == 1
+    assert len(core.sentences(run).result()) == before + 1
+
+
+def test_a_process_that_keeps_dying_is_not_started_for_ever(open_core, wav):
+    core = open_core(die_at=0)
+    run = core.start_run(core.import_media(wav).result(), "fake", 1).result()
+    assert wait(core, run, "failed").error_code == "WORKER_DIED"
+    assert core.sentences(run).result() == []
+
+
+def test_a_run_whose_end_was_not_saved_can_go_on(open_core, wav, monkeypatch):
+    core = open_core(delay=0.1)
+    run = core.start_run(core.import_media(wav).result(), "fake", 5).result()
+    first_text(core, run)
+    real = core._store.set_state
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(core._store, "set_state", full)
+    core.cancel_run(run).result()
+    end = time.monotonic() + 20
+    while core._active and time.monotonic() < end:
+        time.sleep(0.05)
+    monkeypatch.setattr(core._store, "set_state", real)
+    assert core.run(run).result().state == "running"
+    core.resume_run(run).result()
+    assert wait(core, run, "completed").progress == 1
+
+
+def test_a_full_disk_is_named_and_the_edit_is_undone(tmp_path):
+    store = Store(tmp_path / "a.db")
+    run = store.create_run(store.add_meeting(tmp_path / "m.wav", "x"), "fake", 5, "{}")
+    store.save_plan(run, [[(0, 16000)]])
+    store.save_segment(run, 0, 0, [TextSpan(0, 1, "เดิม")])
+    row = store.sentences(run)[0]
+    pages = store._db.execute("PRAGMA page_count").fetchone()[0]
+    store._db.execute(f"PRAGMA max_page_count = {pages}")
+    with pytest.raises(EngineError, match="DISK_FULL"):
+        store.edit(row.id, "text", text="x" * 500_000)
+    store._db.execute(f"PRAGMA max_page_count = {pages + 1000}")
+    assert store.sentences(run)[0].text == "เดิม"
+    store.edit(row.id, "text", text="ใหม่")
+    assert store.sentences(run)[0].text == "ใหม่"
+    store.close()
+
+
+def test_two_models_are_not_mixed_in_one_part(tmp_path):
+    store = Store(tmp_path / "a.db")
+    run = store.create_run(store.add_meeting(tmp_path / "m.wav", "x"), "fake", 5, "{}")
+    store.save_plan(run, [[(0, 16000), (16000, 16000)]])
+    store.set_engine(run, "one")
+    store.save_segment(run, 0, 0, [TextSpan(0, 1, "ก")])
+    store.set_engine(run, "one")
+    with pytest.raises(EngineError, match="MODEL_CHANGED"):
+        store.set_engine(run, "two")
+    store.close()
+
+
+def test_another_recording_is_not_taken_for_the_old_one(config, wav, tmp_path):
+    with pytest.raises(EngineError, match="SOURCE_CHANGED"):
+        ensure_cache(config, wav, "0" * 64, tmp_path / "c.wav", denoise=False)
+    assert not list(tmp_path.glob("c*"))
+
+
+def test_a_damaged_audio_copy_is_made_again(open_core, wav, tmp_path):
+    core = open_core()
+    meeting = core.import_media(wav).result()
+    cache = core.ensure_audio(meeting).result()
+    size = cache.stat().st_size
+    core.close()
+    cache.write_bytes(b"")
+    left = cache.with_suffix(".1-1.partial")
+    left.touch()
+    core = open_core()
+    assert core.ensure_audio(meeting).result().stat().st_size == size and not left.exists()
+
+
+def test_a_wrong_name_or_folder_is_told_at_the_start(config_data, tmp_path):
+    (tmp_path / "file").touch()
+    config_data["app"]["data_dir"] = str(tmp_path / "file" / "below")
+    with pytest.raises(EngineError, match="DATA_DIR"):
+        jobs.CoreEngine(parse_config(config_data))
+    config_data["app"]["data_dir"] = str(tmp_path / "data")
+    config_data["asr"]["profiles"]["fake"]["adapter"] = "nobody"
+    with pytest.raises(ConfigError, match="nobody"):
+        jobs.CoreEngine(parse_config(config_data))
+    config_data["audio"]["silence_dbfs"] = 60
+    with pytest.raises(ConfigError, match="silence"):
+        parse_config(config_data)
+
+
+def test_an_export_over_an_open_file_leaves_no_copy(store, tmp_path):
+    target = tmp_path / "out.txt"
+    target.mkdir()  # cannot be replaced, like a file that Word holds
+    exporter = registry.create_exporter("txt")
+    with pytest.raises(EngineError, match="EXPORT_LOCKED"):
+        exporter.write(target, store.run(1), store.sentences(1))
+    assert not list(tmp_path.glob("*.partial"))
 
 
 def test_problems_have_codes_and_logs_have_no_private_text(open_core, wav, tmp_path):
@@ -165,6 +286,21 @@ def test_problems_have_codes_and_logs_have_no_private_text(open_core, wav, tmp_p
     core.close()
     log = Path(tmp_path / "data/logs/mtsm.log").read_text(encoding="utf-8")
     assert "SOURCE_MISSING" in log and "ลับ" not in log
+
+
+def test_the_log_has_no_text_of_the_meeting(open_core, wav, config_data, tmp_path):
+    config_data["asr"]["profiles"]["fake"]["model"] = "ข้อความในประชุม"
+    core = open_core(fail_at=3)
+    run = core.start_run(core.import_media(wav).result(), "fake", 1).result()
+    wait(core, run, "incomplete")
+    rows = core.sentences(run).result()
+    core.edit_text(rows[0].id, "คำที่พิมพ์เอง").result()
+    with pytest.raises(EngineError):
+        core.split(rows[0].id, "คำอื่น", "ไม่ตรง").result()
+    core.close()
+    log = Path(tmp_path / "data/logs/mtsm.log").read_text(encoding="utf-8")
+    assert "failed" in log and "imitated" not in log
+    assert not [word for word in ("ข้อความ", "คำที่", "คำอื่น") if word in log]
 
 
 def test_events_arrive_while_the_caller_is_free(config_data, tmp_path, wav):
