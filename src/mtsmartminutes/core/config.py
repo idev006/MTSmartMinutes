@@ -26,10 +26,18 @@ class AudioConfig:
     max_segment_sec: float
     silence_dbfs: float
     denoise: bool
+    part_minutes: int
 
     def __post_init__(self) -> None:
         if not 2 <= self.max_segment_sec <= 30:
             raise ConfigError("audio.max_segment_sec must be between 2 and 30")
+        if not 1 <= self.part_minutes <= 60:
+            raise ConfigError("audio.part_minutes must be between 1 and 60")
+
+
+@dataclass(frozen=True)
+class UiConfig:
+    pause_on_typing: bool
 
 
 @dataclass(frozen=True)
@@ -58,10 +66,11 @@ class AsrConfig:
 class Config:
     app: AppConfig
     audio: AudioConfig
+    ui: UiConfig
     asr: AsrConfig
 
 
-_TYPES = {"str": str, "bool": bool, "dict": dict, "float": float}
+_TYPES = {"str": str, "bool": bool, "dict": dict, "float": float, "int": int}
 
 
 def _build(cls: type, data: Any, where: str) -> Any:
@@ -104,7 +113,7 @@ def _read(path: Path) -> dict:
 
 def parse_config(data: dict) -> Config:
     for key in data:
-        if key not in ("app", "audio", "asr"):
+        if key not in ("app", "audio", "ui", "asr"):
             raise ConfigError(f"{key}: unknown section")
     asr = data.get("asr", {})
     for key in asr:
@@ -119,6 +128,7 @@ def parse_config(data: dict) -> Config:
     return Config(
         app=_build(AppConfig, data.get("app", {}), "app"),
         audio=_build(AudioConfig, data.get("audio", {}), "audio"),
+        ui=_build(UiConfig, data.get("ui", {}), "ui"),
         asr=AsrConfig(profile=asr["profile"], profiles=profiles),
     )
 

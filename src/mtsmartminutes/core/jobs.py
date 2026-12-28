@@ -1,0 +1,359 @@
+"""Core Engine: every command a shell can give, the job queue and the worker process.
+
+One thread owns the database and all state. Commands return a Future; events are sent to the
+callback from that thread, so a shell must pass them on to its own thread.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import logging.handlers
+import multiprocessing
+import os
+import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+
+from . import registry, worker
+from .config import AsrProfile, AudioConfig, Config
+from .contracts import EngineError, Meeting, Run, Sentence
+from .service import sha256
+from .store import Store
+from .text import clean
+
+STOP_SECONDS = 5.0
+_CACHE_VERSION = 1
+_log = logging.getLogger("mtsmartminutes")
+
+
+@dataclass(frozen=True)
+class RunChanged:
+    """The state or progress of a run changed."""
+
+    run: int
+
+
+@dataclass(frozen=True)
+class StageChanged:
+    run: int
+    stage: str
+
+
+@dataclass(frozen=True)
+class SentencesAdded:
+    run: int
+
+
+@dataclass(eq=False)
+class _Active:
+    run: int
+    process: multiprocessing.Process
+    stop: object
+    outcome: str | None = None
+    cancelled: bool = False
+    timer: threading.Timer | None = field(default=None)
+
+
+class CoreEngine:
+    def __init__(self, config: Config, on_event: Callable[[object], None] = lambda e: None):
+        self.config = config
+        self._on_event = on_event
+        self._data = Path(config.app.data_dir)
+        self._data.mkdir(parents=True, exist_ok=True)
+        self._lock = _lock(self._data / "mtsm.lock")
+        self._log_handler = _open_log(self._data / "logs")
+        self._active: _Active | None = None
+        self._deaths = 0
+        self._closing = False
+        self._thread = ThreadPoolExecutor(1, "core")
+        try:
+            self._store: Store = self._thread.submit(Store, self._data / "mtsm.db").result()
+        except BaseException:
+            self._thread.shutdown()
+            self._release()
+            raise
+        self._thread.submit(self._store.interrupt_unfinished).result()
+
+    def close(self) -> None:
+        """Stop work at once; an unfinished run can be resumed later."""
+        self._thread.submit(self._shut_down).result()
+        self._thread.shutdown()
+        self._release()
+
+    def _shut_down(self) -> None:
+        self._closing = True
+        if self._active:
+            self._kill(self._active)
+            self._active.process.join()
+        self._store.interrupt_unfinished()
+        self._store.close()
+
+    def _release(self) -> None:
+        _log.removeHandler(self._log_handler)
+        self._log_handler.close()
+        os.close(self._lock)
+
+    # Commands
+
+    def profiles(self) -> list[str]:
+        return list(self.config.asr.profiles)
+
+    def import_media(self, path: Path) -> Future[int]:
+        return self._thread.submit(self._import, path)
+
+    def meetings(self) -> Future[list[Meeting]]:
+        return self._thread.submit(lambda: self._store.meetings())
+
+    def start_run(self, meeting: int, profile: str, part_minutes: int) -> Future[int]:
+        return self._thread.submit(self._start, meeting, profile, part_minutes)
+
+    def resume_run(self, run: int) -> Future[None]:
+        return self._thread.submit(self._resume, run)
+
+    def cancel_run(self, run: int) -> Future[None]:
+        return self._thread.submit(self._cancel, run)
+
+    def run(self, run: int) -> Future[Run]:
+        return self._thread.submit(lambda: self._store.run(run))
+
+    def sentences(self, run: int) -> Future[list[Sentence]]:
+        return self._thread.submit(lambda: self._store.sentences(run))
+
+    def edit_text(self, sentence: int, text: str) -> Future[None]:
+        text = clean(" ".join(text.splitlines()))
+        return self._thread.submit(
+            lambda: self._store.edit(sentence, "text", text=text, reviewed=False)
+        )
+
+    def set_review(self, sentence: int, reviewed: bool, unsure: bool) -> Future[None]:
+        return self._thread.submit(
+            lambda: self._store.edit(sentence, "review", reviewed=reviewed, unsure=unsure)
+        )
+
+    def undo(self, run: int) -> Future[int | None]:
+        return self._thread.submit(lambda: self._store.undo(run))
+
+    def redo(self, run: int) -> Future[int | None]:
+        return self._thread.submit(lambda: self._store.redo(run))
+
+    def ensure_audio(self, meeting: int) -> Future[Path]:
+        """Audio for playback, never with noise reduction."""
+        return self._thread.submit(self._audio, meeting)
+
+    def export(self, run: int, kind: str, path: Path) -> Future[None]:
+        return self._thread.submit(
+            lambda: registry.create_exporter(kind).write(
+                path, self._store.run(run), self._store.sentences(run)
+            )
+        )
+
+    # Work on the core thread
+
+    def _import(self, path: Path) -> int:
+        if not path.is_file():
+            raise EngineError("SOURCE_MISSING")
+        try:
+            samples = registry.create_media(self.config).load(path, 0.0, 1.0)
+        except FileNotFoundError as error:
+            raise EngineError("FFMPEG_MISSING") from error
+        except RuntimeError as error:
+            raise EngineError("MEDIA_UNREADABLE") from error
+        if not len(samples):
+            raise EngineError("MEDIA_UNREADABLE")
+        return self._store.add_meeting(path.resolve(), sha256(path))
+
+    def _start(self, meeting: int, profile: str, part_minutes: int) -> int:
+        audio = replace(self.config.audio, part_minutes=part_minutes)  # checks the range
+        settings = {"audio": asdict(audio), "asr": asdict(self.config.asr.get(profile))}
+        text = json.dumps(settings, ensure_ascii=False)
+        run = self._store.create_run(meeting, profile, part_minutes, text)
+        self._changed(run)
+        self._next()
+        return run
+
+    def _resume(self, run: int) -> None:
+        if self._store.run(run).state in ("queued", "running", "completed"):
+            return
+        self._store.reopen_failed(run)
+        self._deaths = 0
+        self._store.set_state(run, "queued")
+        self._changed(run)
+        self._next()
+
+    def _cancel(self, run: int) -> None:
+        active = self._active
+        if active is None or active.run != run:
+            if self._store.run(run).state == "queued":
+                self._store.set_state(run, "cancelled")
+                self._changed(run)
+            return
+        active.cancelled = True
+        active.stop.set()
+        active.timer = threading.Timer(STOP_SECONDS, self._kill, (active,))
+        active.timer.daemon = True
+        active.timer.start()
+
+    def _next(self) -> None:
+        if self._active or self._closing:
+            return
+        run = self._store.next_queued()
+        if run is not None:
+            self._launch(run)
+
+    def _launch(self, run: int) -> None:
+        row = self._store.run_job(run)
+        settings = json.loads(row["settings_json"])
+        config = replace(self.config, audio=AudioConfig(**settings["audio"]))
+        source, digest = self._store.source(row["meeting_id"])
+        job = worker.Job(
+            config=config,
+            profile=AsrProfile(**settings["asr"]),
+            source=source,
+            source_sha256=digest,
+            cache=self._cache(digest, config.audio.denoise),
+            part_minutes=row["part_minutes"],
+            pending=self._store.pending(run) if self._store.is_planned(run) else None,
+        )
+        context = multiprocessing.get_context("spawn")
+        receiver, sender = context.Pipe(duplex=False)
+        stop = context.Event()
+        process = context.Process(target=worker.main, args=(sender, stop, job), daemon=True)
+        process.start()
+        sender.close()
+        self._active = active = _Active(run, process, stop)
+        self._store.set_state(run, "running")
+        _log.info("run %s started, audio %s", run, digest[:12])
+        self._changed(run)
+        threading.Thread(target=self._listen, args=(active, receiver), daemon=True).start()
+
+    def _listen(self, active: _Active, receiver) -> None:
+        try:
+            while True:
+                self._later(self._handle, active, receiver.recv())
+        except (EOFError, OSError):
+            pass
+        active.process.join()
+        self._later(self._ended, active)
+
+    def _later(self, function: Callable, *values) -> None:
+        def guarded() -> None:
+            try:
+                function(*values)
+            except Exception as error:
+                _log.error("run %s: %s", values[0].run, worker.safe_trace(error))
+                if not self._closing:
+                    values[0].outcome = getattr(error, "code", "INTERNAL")
+                    self._kill(values[0])
+
+        try:
+            self._thread.submit(guarded)
+        except RuntimeError:
+            pass  # the program is closing
+
+    def _handle(self, active: _Active, message: object) -> None:
+        if active is not self._active or self._closing:
+            return
+        run = active.run
+        match message:
+            case worker.Stage(name):
+                self._on_event(StageChanged(run, name))
+            case worker.PartsPlanned(parts):
+                self._store.save_plan(run, parts)
+                self._changed(run)
+            case worker.EngineReady(engine):
+                self._store.set_engine(run, engine)
+            case worker.SegmentDone(part, segment, spans):
+                self._store.save_segment(run, part, segment, spans)
+                self._deaths = 0
+                self._changed(run)
+                if spans:
+                    self._on_event(SentencesAdded(run))
+            case worker.PartFailed(part, trace):
+                _log.error("run %s part %s failed: %s", run, part, trace)
+                self._store.fail_part(run, part, "INTERNAL")
+                self._changed(run)
+            case worker.Failed(code, trace):
+                _log.error("run %s failed: %s %s", run, code, trace)
+                active.outcome = active.outcome or code
+            case worker.Finished():
+                active.outcome = active.outcome or "finished"
+
+    def _ended(self, active: _Active) -> None:
+        if active is not self._active or self._closing:
+            return
+        self._active = None
+        if active.timer:
+            active.timer.cancel()
+        run = active.run
+        if active.outcome == "finished":
+            done = all(part.state == "done" for part in self._store.run(run).parts)
+            self._finish(run, "completed" if done else "incomplete")
+        elif active.outcome:
+            self._finish(run, "failed", active.outcome)
+        elif active.cancelled:
+            self._finish(run, "cancelled")
+        else:
+            self._died(run)
+        self._next()
+
+    def _died(self, run: int) -> None:
+        """The process vanished, for example because memory ran out: skip that part once."""
+        self._deaths += 1
+        pending = self._store.pending(run)
+        if not pending or self._deaths > 1:
+            self._finish(run, "failed", "WORKER_DIED")
+            return
+        self._store.fail_part(run, pending[0][0], "WORKER_DIED")
+        if len(pending) > 1:
+            self._launch(run)
+        else:
+            self._finish(run, "incomplete", "WORKER_DIED")
+
+    def _finish(self, run: int, state: str, code: str | None = None) -> None:
+        self._store.set_state(run, state, code)
+        _log.info("run %s %s %s", run, state, code or "")
+        self._changed(run)
+
+    def _kill(self, active: _Active) -> None:
+        if active.process.is_alive():
+            active.process.terminate()
+
+    def _cache(self, digest: str, denoise: bool) -> Path:
+        name = f"{digest}{'-denoised' if denoise else ''}-v{_CACHE_VERSION}.wav"
+        return self._data / "cache" / name
+
+    def _audio(self, meeting: int) -> Path:
+        source, digest = self._store.source(meeting)
+        cache = self._cache(digest, denoise=False)
+        worker.ensure_cache(self.config, source, digest, cache, denoise=False)
+        return cache
+
+    def _changed(self, run: int) -> None:
+        self._on_event(RunChanged(run))
+
+
+def _lock(path: Path) -> int:
+    """One program per data folder; Windows drops the lock if the program dies."""
+    import msvcrt
+
+    handle = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+    except OSError as error:
+        os.close(handle)
+        raise EngineError("ALREADY_OPEN") from error
+    return handle
+
+
+def _open_log(folder: Path) -> logging.Handler:
+    folder.mkdir(exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(
+        folder / "mtsm.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    _log.addHandler(handler)
+    _log.setLevel(logging.INFO)
+    return handler

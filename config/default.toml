@@ -9,6 +9,10 @@ ffmpeg = "ffmpeg"
 max_segment_sec = 28.0
 silence_dbfs = -60.0     # a segment quieter than this everywhere is not sent to the model
 denoise = false
+part_minutes = 5          # a recording is transcribed in parts of this length (1-60)
+
+[ui]
+pause_on_typing = true   # stop playback when the user starts to edit
 
 [asr]
 profile = "visai"

@@ -12,14 +12,9 @@ from pathlib import Path
 import psutil
 
 from mtsmartminutes.core.config import ConfigError, load_config
-from mtsmartminutes.core.contracts import Transcript
+from mtsmartminutes.core.contracts import Transcript, clock
 from mtsmartminutes.core.service import transcribe_file
 from mtsmartminutes.core.text import score
-
-
-def _clock(seconds: float) -> str:
-    minutes, rest = divmod(seconds, 60)
-    return f"{int(minutes // 60):02}:{int(minutes % 60):02}:{rest:05.2f}"
 
 
 def _write(transcript: Transcript, out_dir: Path) -> Path:
@@ -29,7 +24,7 @@ def _write(transcript: Transcript, out_dir: Path) -> Path:
     data = asdict(transcript) | {"peak_ram_mb": _peak_ram_mb()}
     json_path = Path(f"{stem}.json")
     json_path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    lines = [f"[{_clock(u.start)} - {_clock(u.end)}] {u.text}" for u in transcript.utterances]
+    lines = [f"[{clock(u.start)} - {clock(u.end)}] {u.text}" for u in transcript.utterances]
     Path(f"{stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return json_path
 

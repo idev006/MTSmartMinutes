@@ -9,6 +9,7 @@ from mtsmartminutes.core.config import CONFIG_DIR, ConfigError, load_config, par
         ("audio", "denoize", True, "audio.denoize: unknown"),
         ("audio", "denoise", "yes", "audio.denoise: expected bool"),
         ("audio", "max_segment_sec", 90, "audio.max_segment_sec"),
+        ("audio", "part_minutes", 61, "audio.part_minutes"),
         ("asr", "profile", "nope", "unknown profile 'nope'"),
     ],
 )

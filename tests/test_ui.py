@@ -1,0 +1,248 @@
+"""The desktop window with a fake model: commands reach Core and the screen shows its state."""
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QInputMethodEvent, QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from mtsmartminutes.core.config import parse_config
+from mtsmartminutes.core.jobs import CoreEngine
+from mtsmartminutes.ui.editor import TranscriptEditor
+from mtsmartminutes.ui.window import MainWindow, StartDialog
+
+
+@pytest.fixture(scope="session")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def open_window(app, config_data, tmp_path, monkeypatch):
+    config_data["app"]["data_dir"] = str(tmp_path / "data")
+    config_data["audio"]["max_segment_sec"] = 10.0
+    problems = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: problems.append(a[-1]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    windows = []
+
+    def open_(**options):
+        config_data["asr"]["profiles"]["fake"]["options"] = options
+        config = parse_config(config_data)
+        window = MainWindow(lambda on_event: CoreEngine(config, on_event))
+        window.show()
+        windows.append(window)
+        return window
+
+    open_.problems = problems
+    yield open_
+    for window in windows:
+        if window.isVisible():
+            window.close()
+
+
+def until(condition, seconds=30):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        QApplication.processEvents()
+        if condition():
+            return
+        time.sleep(0.01)
+    raise AssertionError("the window did not get there in time")
+
+
+def transcribe(window, wav, monkeypatch, minutes=1):
+    monkeypatch.setattr(StartDialog, "exec", lambda self: self.minutes.setValue(minutes) or 1)
+    window.import_file(wav)
+
+
+def completed(window):
+    return window.run and window.run.state == "completed" and window.editor.rows
+
+
+def put_cursor(editor, index, position):
+    editor.go_to(editor.rows[index].id, position)
+
+
+def test_dialog_offers_the_profiles_of_the_settings(open_window):
+    window = open_window()
+    dialog = StartDialog(window, "x", window.core)
+    shown = [dialog.profile.itemText(i) for i in range(dialog.profile.count())]
+    assert shown == list(window.core.config.asr.profiles)
+    assert dialog.profile.currentText() == window.core.config.asr.profile
+    assert dialog.minutes.value() == window.core.config.audio.part_minutes
+
+
+def test_full_round_and_reopen(open_window, wav, tmp_path, monkeypatch):
+    window = open_window()
+    transcribe(window, wav, monkeypatch)
+    until(lambda: completed(window) and window.player.ready)
+    editor = window.editor
+    assert window.parts.count() == 2 and not window.notice.isVisible()
+
+    put_cursor(editor, 0, 0)
+    QTest.keyClicks(editor, "new ")
+    editor.flush()  # the pause after typing
+    until(lambda: editor.rows[0].text.startswith("new"))
+    QTest.keyClicks(editor, "text ")
+    editor.flush()
+    until(lambda: editor.rows[0].text.startswith("new text"))
+    QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    until(lambda: editor.rows[0].reviewed)
+    assert editor.current == editor.rows[1].id
+
+    QTest.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    until(lambda: not editor.rows[0].reviewed)
+    QTest.keyClick(editor, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    until(lambda: editor.rows[0].reviewed)
+
+    target = tmp_path / "out.txt"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(target), ""))
+    window.export_text()
+    until(target.exists)
+    assert "new text" in target.read_text(encoding="utf-8").splitlines()[0]
+
+    put_cursor(editor, 1, 0)
+    QTest.keyClicks(editor, "last")  # closing must not lose what was just typed
+    window.close()
+    window = open_window()
+    until(lambda: window.editor.rows)
+    assert window.editor.rows[0].reviewed
+    assert window.editor.rows[1].text.startswith("last")
+    window.import_file(wav)  # the same recording opens the old work
+    until(lambda: "เคย" in window.statusBar().currentMessage())
+    assert not open_window.problems
+
+
+def test_typing_while_new_sentences_arrive(open_window, wav, monkeypatch):
+    window = open_window(delay=0.25)
+    transcribe(window, wav, monkeypatch)
+    editor = window.editor
+    until(lambda: editor.rows)
+    put_cursor(editor, 0, 0)
+    typed = ""
+    while not completed(window):
+        QTest.keyClick(editor, "x")
+        typed += "x"
+        QTest.qWait(40)
+        if len(typed) % 7 == 0:
+            editor.flush()
+    editor.flush()
+    until(lambda: editor.rows[0].text.startswith(typed))
+    assert not editor.rows[1].text.startswith("x")
+    assert editor.toPlainText().split("\n") == [r.text for r in editor.rows]
+
+
+def test_stop_and_continue_from_the_window(open_window, wav, monkeypatch):
+    window = open_window(delay=0.25)
+    transcribe(window, wav, monkeypatch)
+    until(lambda: window.editor.rows)
+    window.work.trigger()
+    until(lambda: window.run.state == "cancelled")
+    assert window.work.text() == "ทำต่อ" and window.notice.isVisible()
+    window.work.trigger()
+    until(lambda: completed(window))
+    assert not window.work.isEnabled()
+
+
+def test_playback_uses_the_sentence_under_the_cursor(open_window, wav, monkeypatch):
+    window = open_window()
+    transcribe(window, wav, monkeypatch)
+    until(lambda: completed(window) and window.player.ready)
+    asked = []
+    monkeypatch.setattr(window.player, "play_from", lambda *a: asked.append(a))
+    put_cursor(window.editor, 2, 0)
+    row = window.editor.rows[2]
+    QTest.keyClick(window.editor, Qt.Key.Key_F9)
+    window.repeat()
+    assert asked[-1] == (row.start_ms, row.end_ms, row.start_ms)
+    window._play_sentence(window.editor.rows[1].id)
+    assert asked[-1][0] == window.editor.rows[1].start_ms
+
+
+def test_unreadable_file_is_explained(open_window, tmp_path):
+    window = open_window()
+    broken = tmp_path / "broken.mp3"
+    broken.write_bytes(b"no")
+    window.import_file(broken)
+    until(lambda: open_window.problems)
+    assert "MEDIA_UNREADABLE" in open_window.problems[0]
+
+
+@pytest.fixture
+def editor(app):
+    from mtsmartminutes.core.contracts import Sentence
+
+    editor = TranscriptEditor()
+    texts = ["หนึ่งสอง", "สามสี่", "ห้าหก"]
+    editor.show_rows(
+        [
+            Sentence(i + 5, 0, i * 9000, i * 9000 + 9000, t, t, False, False)
+            for i, t in enumerate(texts)
+        ]
+    )
+    editor.resize(900, 500)
+    editor.show()
+    return editor
+
+
+def test_sentences_cannot_be_joined_or_split_by_accident(editor):
+    before = editor.toPlainText()
+    put_cursor(editor, 1, 0)
+    for key in (Qt.Key.Key_Backspace, Qt.Key.Key_Return, Qt.Key.Key_Tab):
+        QTest.keyClick(editor, key)
+        QTest.keyClick(editor, key, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClick(editor, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+    put_cursor(editor, 1, 99)
+    QTest.keyClick(editor, Qt.Key.Key_Delete)
+    QTest.keyClick(editor, Qt.Key.Key_Delete, Qt.KeyboardModifier.ControlModifier)
+    editor.selectAll()
+    QTest.keyClicks(editor, "x")
+    for key in (Qt.Key.Key_X, Qt.Key.Key_V):
+        QTest.keyClick(editor, key, Qt.KeyboardModifier.ControlModifier)
+    event = QInputMethodEvent("", [])
+    event.setCommitString("ก")
+    QApplication.sendEvent(editor, event)
+    assert editor.toPlainText() == before
+
+
+def test_pasted_lines_stay_in_one_sentence(editor):
+    QApplication.clipboard().setText("a\nb\r\nc")
+    put_cursor(editor, 0, 0)
+    saved = []
+    editor.edited.connect(lambda *a: saved.append(a))
+    editor.paste()
+    put_cursor(editor, 1, 0)  # leaving the sentence saves it
+    assert saved == [(5, "a b cหนึ่งสอง")]
+    assert editor.document().blockCount() == 3
+
+
+def test_margin_clicks_reach_the_right_sentence(editor):
+    played, marks = [], []
+    editor.play.connect(played.append)
+    editor.review.connect(lambda *a: marks.append(a))
+    QApplication.processEvents()
+    for index, (row, box) in enumerate(list(editor._visible())):
+        editor._click_time(QPointF(5, box.top() + 5))
+        editor._click_mark(QPointF(5, box.top() + 5))
+        editor._click_mark(QPointF(5, box.top() + 30))
+        assert played[-1] == row.id == index + 5
+        assert marks[-2:] == [(row.id, True, False), (row.id, False, True)]
+
+
+def test_new_rows_keep_the_cursor_at_the_end_of_the_text(editor):
+    from dataclasses import replace
+
+    put_cursor(editor, 2, 99)
+    rows = editor.rows
+    editor.show_rows([*rows, replace(rows[2], id=99, text="ใหม่", start_ms=30000)])
+    assert editor.current == 7 and editor.textCursor().atBlockEnd()
+    assert editor.textCursor().block().text() == "ห้าหก"
+    cursor = editor.textCursor()
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    assert cursor.block().userState() == 99

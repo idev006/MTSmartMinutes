@@ -1,0 +1,374 @@
+"""The only module that opens the database. Used from one thread (see jobs.py)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from .contracts import SAMPLE_RATE, EngineError, Meeting, Part, Run, Sentence, TextSpan
+
+_SCHEMA_1 = """
+CREATE TABLE meeting (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, source_path TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL UNIQUE, duration_ms INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id INTEGER NOT NULL REFERENCES meeting,
+    profile TEXT NOT NULL, part_minutes INTEGER NOT NULL, settings_json TEXT NOT NULL,
+    range_start_ms INTEGER, range_end_ms INTEGER, state TEXT NOT NULL, error_code TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT);
+CREATE TABLE part (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES run,
+    seq INTEGER NOT NULL, start_sample INTEGER NOT NULL, sample_count INTEGER NOT NULL,
+    current_attempt_id INTEGER REFERENCES attempt, UNIQUE (run_id, seq));
+CREATE TABLE attempt (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, part_id INTEGER NOT NULL REFERENCES part,
+    profile TEXT NOT NULL, engine TEXT, settings_json TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending', error_code TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE segment (
+    attempt_id INTEGER NOT NULL REFERENCES attempt, seq INTEGER NOT NULL,
+    start_sample INTEGER NOT NULL, sample_count INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY (attempt_id, seq));
+CREATE TABLE utterance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, attempt_id INTEGER NOT NULL,
+    segment_seq INTEGER NOT NULL, seq INTEGER NOT NULL, start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL, raw_text TEXT NOT NULL,
+    FOREIGN KEY (attempt_id, segment_seq) REFERENCES segment);
+CREATE TABLE block (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, attempt_id INTEGER NOT NULL REFERENCES attempt,
+    start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+    start_estimated INTEGER NOT NULL DEFAULT 0, end_estimated INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0,
+    unsure INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE block_source (
+    block_id INTEGER NOT NULL REFERENCES block, utterance_id INTEGER NOT NULL REFERENCES utterance,
+    PRIMARY KEY (block_id, utterance_id));
+CREATE TABLE edit_batch (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES run,
+    kind TEXT NOT NULL, part_id INTEGER REFERENCES part,
+    before_attempt_id INTEGER REFERENCES attempt, after_attempt_id INTEGER REFERENCES attempt,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, undone_at TEXT);
+CREATE TABLE edit_change (
+    batch_id INTEGER NOT NULL REFERENCES edit_batch ON DELETE CASCADE,
+    block_id INTEGER NOT NULL REFERENCES block, before_json TEXT NOT NULL,
+    after_json TEXT NOT NULL, PRIMARY KEY (batch_id, block_id));
+CREATE INDEX block_by_attempt ON block (attempt_id, start_ms);
+CREATE INDEX utterance_by_segment ON utterance (attempt_id, segment_seq);
+"""
+MIGRATIONS = [_SCHEMA_1]
+_EDITABLE = ("text", "reviewed", "unsure")
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(MIGRATIONS):
+            self._db.close()
+            raise EngineError("DB_NEWER")
+        for pragma in ("journal_mode = WAL", "foreign_keys = ON", "secure_delete = ON"):
+            self._db.execute(f"PRAGMA {pragma}")
+        if 0 < version < len(MIGRATIONS):
+            self._backup(path.parent / "backup" / path.name)
+        for number, script in enumerate(MIGRATIONS[version:], version + 1):
+            self._db.executescript(f"BEGIN; {script} PRAGMA user_version = {number}; COMMIT;")
+
+    def _backup(self, target: Path) -> None:
+        target.parent.mkdir(exist_ok=True)
+        target.unlink(missing_ok=True)
+        with closing(sqlite3.connect(target)) as copy:
+            self._db.backup(copy)
+
+    def close(self) -> None:
+        self._db.close()
+
+    def _change(self):
+        """One transaction: all of it is saved or none."""
+        return _Transaction(self._db)
+
+    def _one(self, sql: str, *values) -> sqlite3.Row | None:
+        return self._db.execute(sql, values).fetchone()
+
+    # Meetings and runs
+
+    def add_meeting(self, path: Path, sha256: str) -> int:
+        with self._change() as db:
+            db.execute(
+                "INSERT INTO meeting (title, source_path, source_sha256) VALUES (?, ?, ?) "
+                "ON CONFLICT (source_sha256) DO UPDATE SET source_path = excluded.source_path",
+                (path.stem, str(path), sha256),
+            )
+        return self._one("SELECT id FROM meeting WHERE source_sha256 = ?", sha256)["id"]
+
+    def source(self, meeting: int) -> tuple[Path, str]:
+        row = self._one("SELECT source_path, source_sha256 FROM meeting WHERE id = ?", meeting)
+        return Path(row["source_path"]), row["source_sha256"]
+
+    def meetings(self) -> list[Meeting]:
+        rows = self._db.execute(
+            "SELECT m.id, m.title, r.id AS run_id, r.state FROM meeting m LEFT JOIN run r "
+            "ON r.id = (SELECT max(id) FROM run WHERE meeting_id = m.id) ORDER BY m.id DESC"
+        )
+        return [Meeting(**row) for row in rows]
+
+    def create_run(self, meeting: int, profile: str, part_minutes: int, settings: str) -> int:
+        with self._change() as db:
+            return db.execute(
+                "INSERT INTO run (meeting_id, profile, part_minutes, settings_json, state) "
+                "VALUES (?, ?, ?, ?, 'queued')",
+                (meeting, profile, part_minutes, settings),
+            ).lastrowid
+
+    def run_job(self, run: int) -> sqlite3.Row:
+        return self._one("SELECT meeting_id, part_minutes, settings_json FROM run WHERE id=?", run)
+
+    def next_queued(self) -> int | None:
+        row = self._one("SELECT id FROM run WHERE state = 'queued' ORDER BY id")
+        return row and row["id"]
+
+    def set_state(self, run: int, state: str, error_code: str | None = None) -> None:
+        with self._change() as db:
+            db.execute(
+                "UPDATE run SET state = ?, error_code = ?, finished_at = "
+                "CASE WHEN ? IN ('queued', 'running') THEN NULL ELSE CURRENT_TIMESTAMP END "
+                "WHERE id = ?",
+                (state, error_code, state, run),
+            )
+
+    def interrupt_unfinished(self) -> None:
+        with self._change() as db:
+            db.execute("UPDATE run SET state = 'interrupted' WHERE state IN ('queued', 'running')")
+
+    def run(self, run: int) -> Run:
+        row = self._one(
+            "SELECT r.id, r.meeting_id, m.title, r.profile, r.state, r.error_code FROM run r "
+            "JOIN meeting m ON m.id = r.meeting_id WHERE r.id = ?",
+            run,
+        )
+        parts = self._db.execute(
+            "SELECT p.seq, p.start_sample, p.sample_count, a.state, a.error_code, "
+            "coalesce((SELECT sum(sample_count) FROM segment "
+            "WHERE attempt_id = a.id AND state != 'pending'), 0) AS finished "
+            "FROM part p JOIN attempt a ON a.id = p.current_attempt_id "
+            "WHERE p.run_id = ? ORDER BY p.seq",
+            (run,),
+        )
+        views = tuple(
+            Part(
+                p["seq"],
+                _ms(p["start_sample"]),
+                _ms(p["start_sample"] + p["sample_count"]),
+                p["state"],
+                p["finished"] / p["sample_count"],
+                p["error_code"],
+            )
+            for p in parts
+        )
+        return Run(**row, parts=views)
+
+    # Transcription results
+
+    def save_plan(self, run: int, parts: list[list[tuple[int, int]]]) -> None:
+        with self._change() as db:
+            row = self._one("SELECT profile, settings_json, meeting_id FROM run WHERE id = ?", run)
+            for seq, segments in enumerate(parts):
+                start = segments[0][0]
+                count = sum(size for _, size in segments)
+                part = db.execute(
+                    "INSERT INTO part (run_id, seq, start_sample, sample_count) "
+                    "VALUES (?, ?, ?, ?)",
+                    (run, seq, start, count),
+                ).lastrowid
+                attempt = db.execute(
+                    "INSERT INTO attempt (part_id, profile, settings_json) VALUES (?, ?, ?)",
+                    (part, row["profile"], row["settings_json"]),
+                ).lastrowid
+                db.execute("UPDATE part SET current_attempt_id = ? WHERE id = ?", (attempt, part))
+                db.executemany(
+                    "INSERT INTO segment (attempt_id, seq, start_sample, sample_count) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(attempt, i, s, n) for i, (s, n) in enumerate(segments)],
+                )
+            duration = _ms(sum(parts[-1][-1])) if parts else 0
+            db.execute(
+                "UPDATE meeting SET duration_ms = ? WHERE id = ?", (duration, row["meeting_id"])
+            )
+            db.execute(
+                "UPDATE run SET range_start_ms = 0, range_end_ms = ? WHERE id = ?", (duration, run)
+            )
+
+    def pending(self, run: int) -> list[tuple[int, list[tuple[int, int, int]]]]:
+        """Unfinished segments (seq, start, count) of every part that has not failed."""
+        rows = self._db.execute(
+            "SELECT p.seq AS part, s.seq, s.start_sample, s.sample_count FROM part p "
+            "JOIN attempt a ON a.id = p.current_attempt_id JOIN segment s ON s.attempt_id = a.id "
+            "WHERE p.run_id = ? AND s.state = 'pending' AND a.state != 'failed' "
+            "ORDER BY p.seq, s.seq",
+            (run,),
+        )
+        parts: dict[int, list[tuple[int, int, int]]] = {}
+        for row in rows:
+            parts.setdefault(row["part"], []).append((row[1], row[2], row[3]))
+        return list(parts.items())
+
+    def is_planned(self, run: int) -> bool:
+        return self._one("SELECT 1 FROM part WHERE run_id = ?", run) is not None
+
+    def _attempt(self, run: int, part: int) -> int:
+        row = self._one(
+            "SELECT current_attempt_id AS id FROM part WHERE run_id = ? AND seq = ?", run, part
+        )
+        return row["id"]
+
+    def save_segment(self, run: int, part: int, seq: int, spans: list[TextSpan] | None) -> None:
+        """Sentences and the segment's state together; `spans` is None for silence."""
+        attempt = self._attempt(run, part)
+        with self._change() as db:
+            updated = db.execute(
+                "UPDATE segment SET state = ? WHERE attempt_id = ? AND seq = ? "
+                "AND state = 'pending'",
+                ("silent" if spans is None else "done", attempt, seq),
+            ).rowcount
+            if not updated:
+                return
+            for number, span in enumerate(spans or []):
+                times = (round(span.start * 1000), round(span.end * 1000))
+                utterance = db.execute(
+                    "INSERT INTO utterance (attempt_id, segment_seq, seq, start_ms, end_ms, "
+                    "raw_text) VALUES (?, ?, ?, ?, ?, ?)",
+                    (attempt, seq, number, *times, span.text),
+                ).lastrowid
+                block = db.execute(
+                    "INSERT INTO block (attempt_id, start_ms, end_ms, text) VALUES (?, ?, ?, ?)",
+                    (attempt, *times, span.text),
+                ).lastrowid
+                db.execute("INSERT INTO block_source VALUES (?, ?)", (block, utterance))
+            left = self._one(
+                "SELECT count(*) AS n FROM segment WHERE attempt_id = ? AND state = 'pending'",
+                attempt,
+            )["n"]
+            db.execute(
+                "UPDATE attempt SET state = ? WHERE id = ?",
+                ("running" if left else "done", attempt),
+            )
+
+    def fail_part(self, run: int, part: int, code: str) -> None:
+        with self._change() as db:
+            db.execute(
+                "UPDATE attempt SET state = 'failed', error_code = ? WHERE id = ?",
+                (code, self._attempt(run, part)),
+            )
+
+    def reopen_failed(self, run: int) -> None:
+        """Let failed parts continue; finished segments and their edits are kept."""
+        with self._change() as db:
+            db.execute(
+                "UPDATE attempt SET state = 'pending', error_code = NULL WHERE state = 'failed' "
+                "AND id IN (SELECT current_attempt_id FROM part WHERE run_id = ?)",
+                (run,),
+            )
+
+    def set_engine(self, run: int, engine: str) -> None:
+        """Record the model of unfinished parts; refuse to mix two models in one part."""
+        unfinished = (
+            "id IN (SELECT current_attempt_id FROM part WHERE run_id = ?) "
+            "AND state NOT IN ('done', 'failed')"
+        )
+        other = self._one(
+            f"SELECT 1 FROM attempt WHERE {unfinished} AND engine IS NOT NULL AND engine != ?",
+            run,
+            engine,
+        )
+        if other:
+            raise EngineError("MODEL_CHANGED")
+        with self._change() as db:
+            db.execute(f"UPDATE attempt SET engine = ? WHERE {unfinished}", (engine, run))
+
+    # Sentences and edits
+
+    def sentences(self, run: int) -> list[Sentence]:
+        rows = self._db.execute(
+            "SELECT b.id, p.seq AS part, b.start_ms, b.end_ms, b.text, b.reviewed, b.unsure, "
+            "b.start_estimated, b.end_estimated, (SELECT group_concat(raw_text, ' ') FROM "
+            "(SELECT u.raw_text FROM block_source s JOIN utterance u ON u.id = s.utterance_id "
+            "WHERE s.block_id = b.id ORDER BY u.start_ms, u.id)) AS raw_text "
+            "FROM part p JOIN block b ON b.attempt_id = p.current_attempt_id "
+            "WHERE p.run_id = ? AND b.active ORDER BY p.seq, b.start_ms, b.id",
+            (run,),
+        )
+        flags = ("reviewed", "unsure", "start_estimated", "end_estimated")
+        return [Sentence(**(dict(r) | {f: bool(r[f]) for f in flags})) for r in rows]
+
+    def edit(self, block: int, kind: str, **values) -> None:
+        """Change one sentence as one undoable step."""
+        row = self._one(
+            "SELECT p.run_id, b.text, b.reviewed, b.unsure FROM block b "
+            "JOIN part p ON p.current_attempt_id = b.attempt_id WHERE b.id = ? AND b.active",
+            block,
+        )
+        if row is None:
+            raise EngineError("SENTENCE_GONE")
+        before = {name: row[name] for name in _EDITABLE}
+        after = before | values
+        if after == before:
+            return
+        with self._change() as db:
+            db.execute(
+                "DELETE FROM edit_batch WHERE run_id = ? AND undone_at IS NOT NULL",
+                (row["run_id"],),
+            )
+            batch = db.execute(
+                "INSERT INTO edit_batch (run_id, kind) VALUES (?, ?)", (row["run_id"], kind)
+            ).lastrowid
+            texts = [json.dumps(v, ensure_ascii=False) for v in (before, after)]
+            db.execute("INSERT INTO edit_change VALUES (?, ?, ?, ?)", (batch, block, *texts))
+            self._apply(block, after)
+
+    def undo(self, run: int) -> int | None:
+        return self._step(run, "undone_at IS NULL ORDER BY id DESC", "before_json", True)
+
+    def redo(self, run: int) -> int | None:
+        return self._step(run, "undone_at IS NOT NULL ORDER BY id", "after_json", False)
+
+    def _step(self, run: int, which: str, column: str, undone: bool) -> int | None:
+        """Move one step through the edit history; returns a changed sentence."""
+        batch = self._one(f"SELECT id FROM edit_batch WHERE run_id = ? AND {which}", run)
+        if batch is None:
+            return None
+        with self._change() as db:
+            changes = db.execute(
+                f"SELECT block_id, {column} AS state FROM edit_change WHERE batch_id = ?",
+                (batch["id"],),
+            ).fetchall()
+            for change in changes:
+                self._apply(change["block_id"], json.loads(change["state"]))
+            moment = "CURRENT_TIMESTAMP" if undone else "NULL"
+            db.execute(f"UPDATE edit_batch SET undone_at = {moment} WHERE id = ?", (batch["id"],))
+        return changes[0]["block_id"]
+
+    def _apply(self, block: int, values: dict) -> None:
+        self._db.execute(
+            "UPDATE block SET text = ?, reviewed = ?, unsure = ? WHERE id = ?",
+            (*(values[name] for name in _EDITABLE), block),
+        )
+
+
+class _Transaction:
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._db = db
+
+    def __enter__(self) -> sqlite3.Connection:
+        self._db.execute("BEGIN IMMEDIATE")
+        return self._db
+
+    def __exit__(self, kind, *_) -> None:
+        self._db.execute("COMMIT" if kind is None else "ROLLBACK")
+
+
+def _ms(samples: int) -> int:
+    return samples * 1000 // SAMPLE_RATE

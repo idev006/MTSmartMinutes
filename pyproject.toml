@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy",
     "psutil",
+    "PySide6",
     "pythaiasr==2.6.2",
     "rapidfuzz",
     "sentencepiece",
@@ -22,6 +23,9 @@ dev = ["pytest", "ruff", "import-linter"]
 
 [project.scripts]
 mtsm = "mtsmartminutes.cli:main"
+
+[project.gui-scripts]
+mtsm-app = "mtsmartminutes.ui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -45,9 +49,16 @@ include_external_packages = true
 name = "Core knows nothing about engines, CLI or UI toolkits"
 type = "forbidden"
 source_modules = ["mtsmartminutes.core"]
-forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.cli", "PySide6"]
+forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.cli", "mtsmartminutes.ui", "PySide6"]
 
 [[tool.importlinter.contracts]]
 name = "Sub engines do not call each other"
 type = "independence"
-modules = ["mtsmartminutes.engines.asr", "mtsmartminutes.engines.media"]
+modules = ["mtsmartminutes.engines.asr", "mtsmartminutes.engines.media", "mtsmartminutes.engines.export"]
+
+[[tool.importlinter.contracts]]
+name = "The desktop shell uses Core only"
+type = "forbidden"
+source_modules = ["mtsmartminutes.ui"]
+forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.core.store", "sqlite3"]
+allow_indirect_imports = true
