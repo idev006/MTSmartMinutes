@@ -6,6 +6,7 @@ __pycache__/
 .import_linter_cache/
 .env
 config/user.toml
+input/
 samples/
 results/
 *.db
@@ -16,3 +17,4 @@ results/
 *.m4a
 *.mp4
 *.mkv
+*.srt

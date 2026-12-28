@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
@@ -122,7 +123,9 @@ def parse_config(data: dict) -> Config:
     )
 
 
-def load_config(config_dir: Path = CONFIG_DIR) -> Config:
+def load_config(config_dir: Path | None = None) -> Config:
+    """Settings folder: the argument, else MTSM_CONFIG_DIR, else the one in the repository."""
+    config_dir = config_dir or Path(os.environ.get("MTSM_CONFIG_DIR") or CONFIG_DIR)
     data = _read(config_dir / "default.toml")
     user = config_dir / "user.toml"
     if user.exists():

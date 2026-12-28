@@ -1,7 +1,7 @@
 # MTSmartMinutes
 
 ถอดเสียงประชุมภาษาไทยบน Windows โดยไฟล์เสียงไม่ออกจากเครื่อง
-แผนงาน: [doc/design-brief.md](doc/design-brief.md) · การตัดสินใจ: [doc/decisions.md](doc/decisions.md)
+เอกสารโครงการ: [doc/README.md](doc/README.md) · การตัดสินใจ: [doc/decisions.md](doc/decisions.md)
 
 ## ติดตั้ง
 
@@ -13,7 +13,7 @@
 git config core.hooksPath .githooks
 ```
 
-บรรทัดแรกและ `whisper` ใช้เฉพาะโปรไฟล์ `accurate` ถ้าใช้แค่ `fast` ติดตั้ง `.[dev]` ก็พอ
+บรรทัดแรกและ `whisper` ใช้เฉพาะโปรไฟล์ `accurate` โปรไฟล์อื่นติดตั้งแค่ `.[dev]` ก็พอ
 โมเดลดาวน์โหลดเองครั้งแรก ไปที่ `<data_dir>/models`
 
 ## ใช้งาน

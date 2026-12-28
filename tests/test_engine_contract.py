@@ -85,3 +85,19 @@ def test_pause_hidden_in_a_syllable_becomes_a_gap():
     # The last syllable is followed by silence, so it keeps its start.
     assert result[5].start == spans[5].start and result[5].end == pytest.approx(2.4)
     assert [result[i] for i in (0, 1, 3, 4)] == [spans[i] for i in (0, 1, 3, 4)]
+
+
+def test_skipped_silence_is_reported_with_source_times(config, tmp_path):
+    samples = np.full(60 * SAMPLE_RATE, 0.1, np.float32)
+    samples[10 * SAMPLE_RATE :] = 0
+    path = tmp_path / "quiet.wav"
+    command = [config.audio.ffmpeg, "-v", "error", "-f", "f32le", "-ar", str(SAMPLE_RATE)]
+    subprocess.run([*command, "-ac", "1", "-i", "-", path], input=samples.tobytes(), check=True)
+
+    result = transcribe_file(path, config, start=5)
+    assert result.utterances[0].start == 5
+    assert result.skipped_silence
+    assert result.skipped_silence[-1][1] == pytest.approx(60, abs=0.01)
+    # Every second is either in a transcribed segment or in the skipped list.
+    skipped = sum(end - start for start, end in result.skipped_silence)
+    assert result.utterances[-1].end + skipped == pytest.approx(60, abs=0.1)

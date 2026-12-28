@@ -11,7 +11,7 @@ silence_dbfs = -60.0     # a segment quieter than this everywhere is not sent to
 denoise = false
 
 [asr]
-profile = "fast"
+profile = "visai"
 
 [asr.profiles.fast]
 adapter = "pythaiasr"
