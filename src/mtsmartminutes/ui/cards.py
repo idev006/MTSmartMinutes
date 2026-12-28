@@ -33,6 +33,10 @@ class CardList(QListWidget):
         self.addItem(item)
         return item
 
+    def fit(self) -> None:
+        """No taller than its entries, so that what follows comes right below."""
+        self.setMaximumHeight(sum(self.sizeHintForRow(i) for i in range(self.count())) + 4)
+
 
 class _CardDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index) -> QSize:  # noqa: N802

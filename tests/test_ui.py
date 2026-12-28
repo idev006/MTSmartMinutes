@@ -374,6 +374,8 @@ def test_the_window_shows_only_what_the_next_step_needs(open_window, wav, monkey
     played = []
     monkeypatch.setattr(window.player, "play_from", lambda *a: played.append(a[0]))
     rows = window.editor.rows
+    above = window.meetings.geometry().bottom()
+    assert window.parts_heading.isVisible() and window.parts_heading.y() - above < 20
     window.unsure.click()
     until(lambda: window.editor.rows[0].unsure)
     assert not window.editor.rows[0].reviewed and not window.tip.isVisible()

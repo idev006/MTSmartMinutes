@@ -461,6 +461,7 @@ class MainWindow(QMainWindow):
             if meeting.id == select:
                 self.meetings.setCurrentItem(item)
         self.meetings.blockSignals(False)
+        self.meetings.fit()
         current = self.meetings.currentItem()
         meeting = current and current.data(Qt.ItemDataRole.UserRole)
         if meeting and meeting.id != self._meeting:
@@ -520,7 +521,6 @@ class MainWindow(QMainWindow):
         self.side.setVisible(self.meetings.count() > 0)
         several = bool(run) and len(run.parts) > 1
         self.parts_heading.setVisible(several)
-        self.parts.setVisible(several)
         self.bar.setRange(0, 1000 if run and run.parts else 0)
         self.bar.setValue(round(1000 * run.progress) if run else 0)
         if busy and self._speech_began and run.progress > self._speech_began[1]:
