@@ -25,6 +25,7 @@ from .theme import FONT, Theme
 
 LEFT, RIGHT = 92, 232  # least room for the time and the two marks
 TEXT_WIDTH = 820  # longer lines are hard to read
+SPACE = 24  # below each sentence
 _PILLS = ((14, 96), (116, 92))  # left edge and width of each mark
 SAVE_AFTER_MS = 1000
 _EDIT_KEYS = (QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Paste)
@@ -74,6 +75,8 @@ class TranscriptEditor(QTextEdit):
         font = QFont(FONT, 13)
         self.document().setDefaultFont(font)
         self.document().setDocumentMargin(16)
+        self.setLineWrapMode(QTextEdit.LineWrapMode.FixedPixelWidth)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setAccessibleName("ข้อความถอดเสียง")
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -282,16 +285,18 @@ class TranscriptEditor(QTextEdit):
         super().resizeEvent(event)
         area = self.contentsRect()
         bar = self.verticalScrollBar()
-        room = area.width() - (bar.width() if bar.isVisible() else 0)
+        room = area.width() - bar.sizeHint().width()  # the same with and without the bar
         spare = max(0, room - LEFT - RIGHT - TEXT_WIDTH)
         side = LEFT + spare // 2
         if side != self._side:
             self._side = side
             self.setViewportMargins(side, 0, RIGHT + spare - spare // 2, 0)
+        # Qt keeps the old line width when the margins change while the page is hidden.
+        self.setLineWrapColumnOrWidth(max(200, room - side - RIGHT - spare + spare // 2))
         view = self.viewport().geometry()
         self._left.setGeometry(area.left(), area.top(), view.left() - area.left(), area.height())
         self._right.setGeometry(
-            view.right() + 1, area.top(), area.left() + room - view.right() - 1, area.height()
+            view.right() + 1, area.top(), area.right() - view.right(), area.height()
         )
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -326,8 +331,10 @@ class TranscriptEditor(QTextEdit):
                 return
             row, after = self.row(self._block_id(block)), block.next()
             # The space below belongs to the sentence above it.
-            below = layout.blockBoundingRect(after).top() - offset if after.isValid() else 0
-            box.setHeight(max(box.height(), below - box.top()))
+            if after.isValid():
+                box.setBottom(layout.blockBoundingRect(after).top() - offset)
+            else:
+                box.setBottom(box.bottom() + SPACE)
             if row:
                 yield row, box
             block = after
@@ -389,5 +396,5 @@ class TranscriptEditor(QTextEdit):
 def _block_format() -> QTextBlockFormat:
     form = QTextBlockFormat()
     form.setLineHeight(130, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-    form.setBottomMargin(24)
+    form.setBottomMargin(SPACE)
     return form

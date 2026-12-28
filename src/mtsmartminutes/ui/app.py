@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QLocale
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mtsmartminutes.core.config import ConfigError, load_config
@@ -22,7 +25,10 @@ def _log_crash(_kind, error, _trace) -> None:
 
 
 def main() -> int:
+    if sys.platform == "win32":  # a taskbar entry of its own instead of the one of Python
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MTSmartMinutes")
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "icons" / "app.svg")))
     app.setApplicationName("MTSmartMinutes")
     app.setStyle("Fusion")
     QLocale.setDefault(QLocale(QLocale.Language.English))  # numbers always use the digits 0-9

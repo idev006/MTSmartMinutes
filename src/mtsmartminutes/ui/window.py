@@ -371,6 +371,7 @@ class MainWindow(QMainWindow):
             found = next(m for m in meetings if m.id == meeting)
             self._fill_meetings(meetings, meeting)
             if found.run_id is None:
+                self.statusBar().clearMessage()
                 self._start(meeting, found.title)
             else:
                 self.say("ไฟล์นี้เคยนำเข้าแล้ว จึงเปิดงานเดิมให้")
@@ -457,7 +458,8 @@ class MainWindow(QMainWindow):
             running = part.progress if 0 < part.progress < 1 else None
             self.parts.add(span, state, part.seq, tone, running)
         self.parts.verticalScrollBar().setValue(scroll)
-        self.title.setText(run.title if run else "MTSmartMinutes")
+        item = self.meetings.currentItem()
+        self.title.setText(item.text() if item else "MTSmartMinutes")
         length = run.parts[-1].end_ms if run and run.parts else 0
         self.slider.setMaximum(length)
         self.total.setText(short_time(length))

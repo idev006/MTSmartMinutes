@@ -272,3 +272,29 @@ def test_theme_choice_is_remembered(open_window):
     window = open_window()
     assert window._theme_name == "dark" and window.theme.page == dark
     window.choose_theme("system")
+
+
+@pytest.mark.parametrize("width", [900, 1500, 1920])
+def test_long_text_fits_at_any_window_width(open_window, wav, monkeypatch, width):
+    window = open_window()
+    window.resize(width, 1000)
+    transcribe(window, wav, monkeypatch)
+    until(lambda: completed(window))
+    editor = window.editor
+    put_cursor(editor, len(editor.rows) - 1, 0)
+    editor.textCursor().insertText("ประชุม" * 80)
+    QApplication.processEvents()
+    layout = editor.document().documentLayout()
+    assert layout.documentSize().width() <= editor.viewport().width()
+    assert editor.horizontalScrollBar().maximum() == 0
+    row, box = list(editor._visible())[-1]
+    block = editor.document().lastBlock()
+    assert box.bottom() - 8 >= layout.blockBoundingRect(block).bottom()  # the band covers it
+
+
+def test_file_name_is_shown_before_transcribing(open_window, wav, monkeypatch):
+    window = open_window()
+    monkeypatch.setattr(StartDialog, "exec", lambda self: 0)
+    window.import_file(wav)
+    until(lambda: window.meetings.count() and not window.statusBar().currentMessage())
+    assert window.title.text() == wav.stem
