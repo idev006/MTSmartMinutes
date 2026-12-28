@@ -124,7 +124,8 @@ class Store:
     def meetings(self) -> list[Meeting]:
         rows = self._db.execute(
             "SELECT m.id, m.title, r.id AS run_id, r.state FROM meeting m LEFT JOIN run r "
-            "ON r.id = (SELECT max(id) FROM run WHERE meeting_id = m.id) ORDER BY m.id DESC"
+            "ON r.id = (SELECT max(id) FROM run WHERE meeting_id = m.id) "
+            "ORDER BY r.id IS NULL DESC, r.id DESC, m.id DESC"  # the latest work first
         )
         return [Meeting(**row) for row in rows]
 

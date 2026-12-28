@@ -513,3 +513,24 @@ def test_speaker_colours_are_readable(dark):
     for color in theme.people:
         for back in (theme.window, theme.page, theme.panel):
             assert contrast(color, back) >= 4.5, (color, back)
+
+
+def test_the_program_opens_what_was_worked_on_last(open_window, wav, tmp_path, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch, people=None)
+    other = tmp_path / "other.wav"
+    other.write_bytes(wav.read_bytes() + b"\0\0")
+    window.import_file(other)
+    until(lambda: window.run and window.run.title == "other" and completed(window))
+    window.core.start_run(1, "fake", 1, 2).result()  # the older meeting again, with speakers
+    until(lambda: window.core.run(3).result().state == "completed")
+    assert [m.id for m in window.core.meetings().result()] == [1, 2]
+    window.close()
+    window = open_window()
+    until(lambda: completed(window))
+    assert window.run.title == "other"  # shown when the program was closed
+    window._memory.remove("meeting")
+    window.close()
+    window = open_window()
+    until(lambda: completed(window))
+    assert window.run.id == 3 and window.speaker.isVisibleTo(window)

@@ -546,7 +546,10 @@ class MainWindow(QMainWindow):
 
     def _reload_meetings(self, select: int | None = None, select_first: bool = False) -> None:
         def show(meetings) -> None:
-            first = meetings[0].id if select_first and meetings else None
+            first = None
+            if select_first and meetings:
+                last = str(self._memory.value("meeting"))
+                first = next((m.id for m in meetings if str(m.id) == last), meetings[0].id)
             self._fill_meetings(meetings, select or first)
 
         self.ask(self.core.meetings(), show)
@@ -576,6 +579,7 @@ class MainWindow(QMainWindow):
         self.editor.flush()
         meeting = item.data(Qt.ItemDataRole.UserRole)
         self._meeting, self.run = meeting.id, None
+        self._memory.setValue("meeting", str(meeting.id))
         self._epoch += 1
         self.player.load(None)
         self.wave.set_audio(None)
