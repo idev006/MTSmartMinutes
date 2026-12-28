@@ -8,11 +8,13 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -75,6 +77,7 @@ class PeopleDialog(QDialog):
         stop: Callable[[], None],
         name: Callable[[int, str], None],
         join: Callable[[int, int], None],
+        again: Callable[[], None],
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("ใครเป็นใคร")
@@ -99,11 +102,18 @@ class PeopleDialog(QDialog):
         self._grid.setHorizontalSpacing(12)
         self._grid.setVerticalSpacing(10)
         self._grid.setColumnStretch(2, 1)
-        column.addWidget(self._list)
+        self._scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setWidget(self._list)
+        column.addWidget(self._scroll, 1)
         column.addSpacing(16)
         foot = QHBoxLayout()
-        foot.addWidget(QLabel('คนเดียวกันแต่ถูกแยกเป็นสองคน ให้กด "รวม"', objectName="muted"))
+        foot.addWidget(QLabel('คนเดียวกันแต่ถูกแยกเป็นสองคน ให้กด "รวมกับ"', objectName="muted"))
         foot.addStretch()
+        redo = Button("จำนวนคนไม่ตรง ถอดใหม่", toolTip="เลือกจำนวนคนพูดเอง แล้วถอดเสียงใหม่ทั้งไฟล์")
+        redo.setAutoDefault(False)
+        redo.clicked.connect(lambda: (self.accept(), again()))
+        foot.addWidget(redo)
         self.finish = Button("เสร็จแล้ว", objectName="primary")
         self.finish.clicked.connect(self.accept)
         self.finish.setAutoDefault(False)
@@ -130,6 +140,9 @@ class PeopleDialog(QDialog):
         self._people = [s for s, _ in people]
 
     def _fill(self, people: list[tuple[Speaker, int]]) -> None:
+        # A voice may arrive while a name is typed.
+        typing = next((s for s, field in self.names.items() if field.hasFocus()), None)
+        typed = {s: (field.text(), field.cursorPosition()) for s, field in self.names.items()}
         while self._grid.count():
             widget = self._grid.takeAt(0).widget()
             widget.hide()
@@ -145,10 +158,11 @@ class PeopleDialog(QDialog):
             field = QLineEdit(placeholderText=f"ผู้พูด {speaker.letter}")
             field.setAccessibleName(f"ชื่อของผู้พูด {speaker.letter}")
             field.setMaxLength(60)
+            field.setText(typed[speaker.id][0] if speaker.id == typing else speaker.name)
             field.editingFinished.connect(lambda s=speaker.id: self._named(s))
             field.returnPressed.connect(lambda s=speaker.id: self._next_field(s))
             talk = QLabel(objectName="muted")
-            more = Button("รวม", accessibleName=f"รวม {speaker.title} กับอีกคน")
+            more = Button("รวมกับ", accessibleName=f"รวม {speaker.title} กับอีกคน")
             more.setAutoDefault(False)
             more.clicked.connect(lambda _=False, s=speaker.id: self._choose_other(s))
             for place, widget in enumerate((sign, hear, field, talk, more)):
@@ -156,7 +170,12 @@ class PeopleDialog(QDialog):
             self.listen[speaker.id], self.names[speaker.id] = hear, field
             self._talk[speaker.id], self.more[speaker.id] = talk, more
         self.show_playing(False)
-        if people:
+        wide = self._list.sizeHint()
+        self._scroll.setMinimumSize(wide.width() + 20, min(wide.height(), 380))
+        if typing in self.names:
+            self.names[typing].setFocus()
+            self.names[typing].setCursorPosition(typed[typing][1])
+        elif people:
             self.names[people[0][0].id].setFocus()
 
     def _named(self, speaker: int) -> None:
@@ -196,6 +215,7 @@ class PeopleDialog(QDialog):
             button.setIcon(icon(name, self._theme.text, self._theme.muted))
 
     def _choose_other(self, speaker: int) -> None:
+        self._named(speaker)  # what was just typed
         menu = QMenu(self)
         round_corners(menu)
         menu.addSection("เป็นคนเดียวกับ")

@@ -32,6 +32,7 @@ class TextSpan:
     start: float
     end: float
     text: str
+    doubt: float | None = None  # 0-1, how likely the text is wrong, when the engine can tell
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,9 @@ class Speaker:
         return self.name or f"ผู้พูด {self.letter}"
 
 
+DOUBTFUL = 0.3  # from here on a sentence is worth checking first (doc/benchmarks.md)
+
+
 @dataclass(frozen=True)
 class Sentence:
     """One editable sentence. `raw_text` is what the model returned and never changes."""
@@ -107,6 +111,11 @@ class Sentence:
     end_estimated: bool = False
     speaker_id: int | None = None
     speaker_unsure: bool = False
+    doubt: float | None = None
+
+    @property
+    def doubtful(self) -> bool:
+        return self.needs_review and not self.unsure and (self.doubt or 0) >= DOUBTFUL
 
     @property
     def needs_review(self) -> bool:

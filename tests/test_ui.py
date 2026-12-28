@@ -3,21 +3,25 @@
 import os
 import random
 import time
+from types import SimpleNamespace
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QInputMethodEvent, QTextCursor
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
+from mtsmartminutes.core import jobs
 from mtsmartminutes.core.config import parse_config
 from mtsmartminutes.core.contracts import TextSpan
 from mtsmartminutes.core.jobs import CoreEngine
 from mtsmartminutes.ui import motion
 from mtsmartminutes.ui.editor import PAGE_MARGIN, TranscriptEditor
 from mtsmartminutes.ui.people import PeopleDialog
+from mtsmartminutes.ui.player import Player
 from mtsmartminutes.ui.theme import contrast, make_theme
 from mtsmartminutes.ui.window import MainWindow, StartDialog
 
@@ -39,7 +43,7 @@ def open_window(app, config_data, tmp_path, monkeypatch):
     config_data["audio"]["max_segment_sec"] = 10.0
     problems = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: problems.append(a[-1]))
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(MainWindow, "confirm", lambda *a: True)
     windows = []
 
     def open_(**options):
@@ -496,12 +500,12 @@ def test_separating_speakers_later_asks_before_leaving_checked_text(open_window,
     assert window.people.text() == "แยกผู้พูด" and not window.speaker.isVisible()
     window.done.click()
     asked = []
-    answer = QMessageBox.StandardButton.No
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a) or answer)
+    answer = False
+    monkeypatch.setattr(MainWindow, "confirm", lambda *a: asked.append(a) or answer)
     run = window.run.id
     window.people.click()
     assert asked and window.run.id == run
-    answer = QMessageBox.StandardButton.Yes
+    answer = True
     monkeypatch.setattr(StartDialog, "people", 2)
     window.people.click()
     until(lambda: window.run and window.run.id != run and completed(window))
@@ -552,3 +556,150 @@ def test_an_empty_sentence_is_typed_before_it_is_correct(open_window, wav):
     assert window.editor.current == second
     until(lambda: window.core.sentences(1).result()[0].reviewed)
     assert window.core.sentences(1).result()[0].text == "abc"
+
+
+def test_checking_goes_on_where_it_stopped(open_window, wav, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch, people=None)
+    window.set_speed(1.5)
+    window.done.click()
+    window.unsure.click()
+    third = window.editor.current
+    until(lambda: window.core.sentences(1).result()[1].unsure)
+    window.close()
+    window = open_window()
+    until(lambda: window.editor.rows and window.editor.current == third)
+    assert "ประโยคที่ 3" in window.toast.text() and window.speed.text() == "1.5×"
+
+
+def test_doubtful_sentences_can_be_checked_first(open_window, wav, monkeypatch):
+    window = open_window(doubt=0.5)
+    spoken(window, wav, monkeypatch, people=None)
+    rows = window.editor.rows
+    doubtful = [r.id for r in rows if r.doubtful]
+    assert 1 < len(doubtful) < len(rows)
+    window.doubtful.click()
+    for sentence in doubtful:
+        assert window.editor.current == sentence and "ไม่มั่นใจ" in window.where.text()
+        window.done.click()
+    assert "ที่เหลือ" in window.toast.text() and window.doubtful.isHidden()
+    window.done.click()  # and now the others in their order
+    until(lambda: sum(r.reviewed for r in window.editor.rows) == len(doubtful) + 1)
+
+
+def test_a_typed_name_survives_a_new_voice_and_a_join(open_window, wav, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch)
+
+    def use(dialog):
+        first, second = dialog.names
+        dialog.show()
+        dialog.activateWindow()
+        until(lambda: dialog.isActiveWindow())
+        dialog.names[second].setFocus()
+        dialog.names[second].setText("สมชาย")
+        rows = list(window.editor.rows)
+        dialog._fill([(s, 1000) for s in window.run.speakers])  # as when a voice arrives
+        assert dialog.names[second].text() == "สมชาย"
+        dialog.refresh(window.run.speakers, rows, False)
+        dialog._named(second)
+        until(lambda: window.run.speakers[1].name == "สมชาย")
+        dialog._join(second, first)  # onto the one without a name
+        until(lambda: list(dialog.names) == [first])
+        dialog.done(1)
+        return 1
+
+    monkeypatch.setattr(PeopleDialog, "exec", use)
+    window.people.click()
+    until(lambda: window.speaker.text() == "สมชาย")
+
+
+def test_a_draft_is_exported_only_after_a_yes(open_window, wav, tmp_path, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch, people=None)
+    target = tmp_path / "draft.txt"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(target), ""))
+    asked, answer = [], False
+    monkeypatch.setattr(MainWindow, "confirm", lambda *a: asked.append(a[2]) or answer)
+    window.export_text()
+    QTest.qWait(200)
+    assert "ยังไม่ได้ตรวจ" in asked[0] and not target.exists()
+    answer = True
+    window.export_text()
+    until(lambda: "draft.txt" in window.hint_text.text() and window.hint.isVisible())
+    assert target.exists()
+    window.hint_later.click()
+    assert not window.hint.isVisible()
+
+
+def test_missing_audio_is_said_once_and_text_can_still_be_edited(open_window, wav, monkeypatch):
+    window = open_window()
+    spoken(window, wav, monkeypatch, people=None)
+    window.close()
+    monkeypatch.setattr(jobs, "_CACHE_VERSION", 99)  # as if the copy of the audio is gone
+    away = wav.rename(wav.with_name("moved.wav"))
+    window = open_window()
+    until(lambda: window.hint.isVisible())
+    assert "ไม่พบไฟล์เสียง" in window.hint_text.text() and not window.play.isEnabled()
+    window.done.click()
+    window.done.click()
+    until(lambda: sum(r.reviewed for r in window.editor.rows) == 2)
+    assert not open_window.problems
+    window.import_file(away)
+    until(lambda: window.player.ready)
+    assert not window.hint.isVisible() and window.play.isEnabled()
+
+
+def test_a_stopped_run_can_begin_again_with_other_choices(open_window, wav, monkeypatch):
+    window = open_window(delay=0.25)
+    transcribe(window, wav, monkeypatch)
+    until(lambda: window.editor.rows)
+    window.work.click()
+    until(lambda: window.run.state == "cancelled")
+    assert window.again.isVisible()
+    window.again.click()
+    until(lambda: window.run and window.run.id == 2)
+
+
+def test_a_long_file_name_does_not_widen_the_window(open_window, wav, monkeypatch):
+    window, name = open_window(), "ประชุมคณะกรรมการ" * 5
+    spoken(window, wav.rename(wav.with_name(f"{name}.wav")), monkeypatch)
+    assert window.title.text() == name
+    window.resize(1000, 650)
+    QApplication.processEvents()
+    assert window.width() < 1200 and window.title.width() < 700  # the name alone needs 1200
+
+
+def test_closing_while_transcribing_asks(open_window, wav, monkeypatch):
+    window = open_window(delay=0.25)
+    transcribe(window, wav, monkeypatch)
+    until(lambda: window.editor.rows)
+    monkeypatch.setattr(MainWindow, "confirm", lambda *a: False)
+    window.close()
+    assert window.isVisible()
+    until(lambda: completed(window))
+    window.close()  # nothing is lost now, so no question
+    assert not window.isVisible()
+
+
+def test_the_player_seeks_and_stops_at_the_end_of_the_sentence(app):
+    player, status, log = Player(), QMediaPlayer.MediaStatus, []
+    now = SimpleNamespace(status=status.LoadingMedia, position=0)
+    player._player = SimpleNamespace(
+        mediaStatus=lambda: now.status,
+        position=lambda: now.position,
+        setPosition=lambda place: log.append(place),
+        play=lambda: log.append("play"),
+        pause=lambda: log.append("pause"),
+    )
+    player.play_from(5000, 7000, 5000)
+    assert log == [5000, "play"] and player.position == 5000
+    now.status = status.LoadedMedia
+    player._on_status(now.status)  # what was set while loading is set again
+    assert log[2:] == [5000]
+    now.position = 6900
+    player._tick()
+    assert len(log) == 3
+    now.position = 7010
+    player._tick()
+    assert log[3:] == ["pause", 5000]

@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextOption,
 )
-from PySide6.QtWidgets import QTextEdit, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
 
 from mtsmartminutes.core.contracts import Sentence
 
@@ -167,7 +167,7 @@ class TranscriptEditor(QTextEdit):
         self._rows, self._index = list(rows), {r.id: i for i, r in enumerate(rows)}
         if self._dirty is not None and self._dirty not in self._index:
             self._dirty = None
-        self._fit_blocks(old, new)
+        self._fit_blocks(old, new, rows)
         block = self.document().begin()
         for row in rows:
             text = unsaved if row.id == self._dirty else row.text
@@ -191,7 +191,7 @@ class TranscriptEditor(QTextEdit):
         self._on_cursor()
         self._refresh()
 
-    def _fit_blocks(self, old: list[int], new: list[int]) -> None:
+    def _fit_blocks(self, old: list[int], new: list[int], rows: list[Sentence]) -> None:
         """Add or remove text blocks where the lists differ, so the rest stays as it is."""
         same = 0
         while same < min(len(old), len(new)) and old[same] == new[same]:
@@ -203,8 +203,10 @@ class TranscriptEditor(QTextEdit):
         if not same and not end:
             document.clear()
             self._frame()
-            QTextCursor(document).setBlockFormat(_block_format())
-            old = new[:1]
+            start = QTextCursor(document)
+            start.setBlockFormat(_block_format())
+            start.insertText("\n".join(" ".join(r.text.splitlines()) for r in rows))  # at once
+            return
         extra = len(new) - max(len(old), 1)
         if not extra or not new:
             return
@@ -466,15 +468,31 @@ class TranscriptEditor(QTextEdit):
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         if self._rows and not self._spans_sentences():
-            menu = self.createStandardContextMenu()
-            first = menu.actions()[0] if menu.actions() else None
+            menu, cursor = QMenu(self), self.textCursor()
             split = QAction("แยกประโยคตรงเคอร์เซอร์ (Ctrl+Enter)", menu)
             split.triggered.connect(self.split_here)
             merge = QAction("รวมกับประโยคก่อนหน้า", menu)
             merge.triggered.connect(lambda: self.merge_here(-1))
-            menu.insertActions(first, [split, merge])
-            menu.insertSeparator(first)
+            menu.addActions([split, merge])
+            menu.addSeparator()
+            chosen = cursor.hasSelection()
+            pasted = bool(QApplication.clipboard().text())
+            for label, use, on in (
+                ("ตัด", self.cut, chosen),
+                ("คัดลอก", self.copy, chosen),
+                ("วาง", self.paste, pasted),
+                ("เลือกทั้งประโยค", self._select_sentence, True),
+            ):
+                action = menu.addAction(label)
+                action.setEnabled(on)
+                action.triggered.connect(use)
             menu.exec(event.globalPos())
+
+    def _select_sentence(self) -> None:
+        cursor = self.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
 
     # Margins
 

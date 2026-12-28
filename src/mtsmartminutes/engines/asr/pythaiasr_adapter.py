@@ -12,6 +12,7 @@ import numpy as np
 
 from mtsmartminutes.core.config import AsrProfile, ConfigError
 from mtsmartminutes.core.contracts import SAMPLE_RATE, TextSpan
+from mtsmartminutes.core.text import difference
 
 _OPTIONS = {"timestamps", "num_beams", "pauses_in_spans"}
 
@@ -37,7 +38,17 @@ class PyThaiAsr:
                 raise ConfigError(f"{profile.model} has no num_beams option")
             generation.num_beams = profile.options["num_beams"]
 
+        self._second = _SecondReading.of(self._asr.model)
+
     def transcribe(self, samples: np.ndarray) -> list[TextSpan]:
+        if self._second is None:
+            return self._transcribe(samples)
+        self._second.heard.clear()
+        spans = self._transcribe(samples)
+        doubt = difference(self._second.text(), "".join(s.text for s in spans))
+        return [replace(s, doubt=doubt) for s in spans]
+
+    def _transcribe(self, samples: np.ndarray) -> list[TextSpan]:
         duration = len(samples) / SAMPLE_RATE
         result = self._asr(samples, sampling_rate=SAMPLE_RATE, return_timestamps=self._timestamps)
         if isinstance(result, str):
@@ -49,6 +60,42 @@ class PyThaiAsr:
         if not spans and result["text"].strip():
             return [TextSpan(0.0, duration, result["text"])]
         return expose_pauses(spans) if self._pauses_in_spans else spans
+
+
+class _SecondReading:
+    """The VISAI encoder reads the speech too, and the package throws that reading away.
+
+    It is made without a language model. Where it differs from the real result, the result is
+    more often wrong (doc/benchmarks.md). This stands in for the session of the encoder.
+    """
+
+    def __init__(self, model) -> None:
+        self._model, self._session = model, model.enc_sess
+        self.heard: list[np.ndarray] = []
+
+    @classmethod
+    def of(cls, model) -> _SecondReading | None:
+        session = getattr(model, "enc_sess", None)
+        if session is None or "ctc_ids" not in [o.name for o in session.get_outputs()]:
+            return None
+        model.enc_sess = cls(model)
+        return model.enc_sess
+
+    def get_outputs(self):
+        return self._session.get_outputs()
+
+    def run(self, names: list[str], feeds: dict):
+        result = self._session.run(names, feeds)
+        named = dict(zip(names, result, strict=True))
+        self.heard.append(named["ctc_ids"][0, : int(named["enc_lens"][0])])
+        return result
+
+    def text(self) -> str:
+        blank, tokens = self._model.spec.blank_id, []
+        for ids in self.heard:
+            changed = np.flatnonzero(np.diff(ids, prepend=-1))
+            tokens += [int(i) for i in ids[changed] if i != blank]
+        return self._model.detok.decode(tokens)
 
 
 def expose_pauses(spans: list[TextSpan]) -> list[TextSpan]:

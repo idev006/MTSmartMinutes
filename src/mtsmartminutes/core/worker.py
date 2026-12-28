@@ -251,7 +251,7 @@ def _work(connection: Connection, stop: Event, job: Job) -> None:
                     offset = start / SAMPLE_RATE
                     limit = offset + count / SAMPLE_RATE
                     spans = [
-                        TextSpan(offset + s.start, min(offset + s.end, limit), s.text)
+                        TextSpan(offset + s.start, min(offset + s.end, limit), s.text, s.doubt)
                         for s in group_spans(engine.transcribe(samples))
                     ]
             except Exception as error:

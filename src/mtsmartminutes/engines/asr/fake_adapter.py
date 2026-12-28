@@ -43,7 +43,8 @@ class FakeAsr:
             return []
         seconds = ceil(len(samples) / SAMPLE_RATE)
         end = len(samples) / SAMPLE_RATE
-        return [TextSpan(float(i), min(i + 1.0, end), self._text) for i in range(seconds)]
+        doubt = self._options.get("doubt") if self._calls % 2 == 0 else None  # every second call
+        return [TextSpan(float(i), min(i + 1.0, end), self._text, doubt) for i in range(seconds)]
 
 
 def create(profile: AsrProfile, model_dir: Path) -> FakeAsr:

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ from mtsmartminutes.core.config import load_config, parse_config
 from mtsmartminutes.core.contracts import SAMPLE_RATE, TextSpan
 from mtsmartminutes.core.registry import create_asr
 from mtsmartminutes.core.service import sha256, transcribe_file
-from mtsmartminutes.engines.asr.pythaiasr_adapter import expose_pauses
+from mtsmartminutes.engines.asr.pythaiasr_adapter import _SecondReading, expose_pauses
 
 REAL = [pytest.param(name, marks=pytest.mark.model) for name in load_config().asr.profiles]
 
@@ -101,3 +102,22 @@ def test_skipped_silence_is_reported_with_source_times(config, tmp_path):
     # Every second is either in a transcribed segment or in the skipped list.
     skipped = sum(end - start for start, end in result.skipped_silence)
     assert result.utterances[-1].end + skipped == pytest.approx(60, abs=0.1)
+
+
+def test_the_second_reading_of_the_encoder_is_kept():
+    ids = np.array([[0, 5, 5, 0, 5, 7, 7, 0, 9]])  # the last one is outside the length
+
+    class Session:
+        def get_outputs(self):
+            return [SimpleNamespace(name=n) for n in ("enc", "enc_lens", "ctc_ids")]
+
+        def run(self, names, feeds):
+            return [None, np.array([8]), ids]
+
+    detok = SimpleNamespace(decode=lambda tokens: "-".join(map(str, tokens)))
+    model = SimpleNamespace(enc_sess=Session(), spec=SimpleNamespace(blank_id=0), detok=detok)
+    second = _SecondReading.of(model)
+    assert model.enc_sess is second
+    second.run(["enc", "enc_lens", "ctc_ids"], {})
+    assert second.text() == "5-5-7"
+    assert _SecondReading.of(SimpleNamespace()) is None

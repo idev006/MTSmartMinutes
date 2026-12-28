@@ -68,7 +68,8 @@ ALTER TABLE segment ADD COLUMN speaker_unsure INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE block ADD COLUMN speaker_id INTEGER REFERENCES speaker;
 ALTER TABLE block ADD COLUMN speaker_unsure INTEGER NOT NULL DEFAULT 0;
 """
-MIGRATIONS = [_SCHEMA_1, _SCHEMA_2]
+_SCHEMA_3 = "ALTER TABLE utterance ADD COLUMN doubt REAL;"
+MIGRATIONS = [_SCHEMA_1, _SCHEMA_2, _SCHEMA_3]
 _EDITABLE = ("text", "reviewed", "unsure", "speaker_id", "speaker_unsure")
 _ENDED = ("completed", "incomplete")
 _TIMES = ("start_ms", "end_ms", "start_estimated", "end_estimated")
@@ -284,8 +285,8 @@ class Store:
                 times = (round(span.start * 1000), round(span.end * 1000))
                 utterance = db.execute(
                     "INSERT INTO utterance (attempt_id, segment_seq, seq, start_ms, end_ms, "
-                    "raw_text) VALUES (?, ?, ?, ?, ?, ?)",
-                    (attempt, seq, number, *times, span.text),
+                    "raw_text, doubt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (attempt, seq, number, *times, span.text, span.doubt),
                 ).lastrowid
                 block = db.execute(
                     "INSERT INTO block (attempt_id, start_ms, end_ms, text, speaker_id, "
@@ -344,7 +345,9 @@ class Store:
             "b.start_estimated, b.end_estimated, b.speaker_id, b.speaker_unsure, "
             "(SELECT group_concat(raw_text, ' ') FROM "
             "(SELECT u.raw_text FROM block_source s JOIN utterance u ON u.id = s.utterance_id "
-            "WHERE s.block_id = b.id ORDER BY u.start_ms, u.id)) AS raw_text "
+            "WHERE s.block_id = b.id ORDER BY u.start_ms, u.id)) AS raw_text, "
+            "(SELECT max(u.doubt) FROM block_source s JOIN utterance u ON u.id = s.utterance_id "
+            "WHERE s.block_id = b.id) AS doubt "
             "FROM part p JOIN block b ON b.attempt_id = p.current_attempt_id "
             "WHERE p.run_id = ? AND b.active ORDER BY p.seq, b.start_ms, b.id",
             (run,),

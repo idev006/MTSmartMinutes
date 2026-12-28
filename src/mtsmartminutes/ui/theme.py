@@ -220,6 +220,8 @@ QToolTip {{ background: {t.panel}; color: {t.text}; border: 1px solid {t.line}; 
 #top {{ border-bottom: 1px solid {t.line}; }}
 #title {{ font-size: 13pt; font-weight: 600; }}
 QPushButton#title {{ padding: 2px 4px; text-align: left; }}
+QPushButton#link {{ color: {t.accent}; border: none; background: transparent; padding: 0; }}
+QPushButton#link:hover {{ text-decoration: underline; }}
 QPushButton#title:disabled {{ color: {t.text}; }}
 #popup {{ background: {t.panel}; }}
 #chip {{ color: {t.muted}; background: {t.hover}; border-radius: 9px; padding: 2px 10px;

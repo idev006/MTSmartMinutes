@@ -5,7 +5,16 @@ from __future__ import annotations
 import ctypes
 
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleAnnouncementEvent,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QPainter,
+    QPen,
+)
 from PySide6.QtWidgets import QPushButton, QWidget
 
 from .motion import FAST, FASTER, NORMAL, Motion
@@ -175,6 +184,7 @@ class Toast(QWidget):
     def say(self, text: str) -> None:
         self._text = text
         self.setAccessibleName(text)
+        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, text))
         self.show()
         self.raise_()
         self._motion.go(self._level, 1.0)

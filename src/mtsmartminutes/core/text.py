@@ -23,6 +23,11 @@ def normalize_for_scoring(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c)[0] in "LMN")
 
 
+def difference(one: str, other: str) -> float:
+    """0 for the same letters, 1 for nothing in common."""
+    return Levenshtein.normalized_distance(normalize_for_scoring(one), normalize_for_scoring(other))
+
+
 @dataclass(frozen=True)
 class CerResult:
     reference_chars: int
@@ -54,7 +59,15 @@ def group_spans(
         else:
             groups.append([span])
     parts = [part for group in groups for part in _break_up(group, max_duration)]
-    joined = (TextSpan(p[0].start, p[-1].end, clean("".join(s.text for s in p))) for p in parts)
+    joined = (
+        TextSpan(
+            p[0].start,
+            p[-1].end,
+            clean("".join(s.text for s in p)),
+            max((s.doubt for s in p if s.doubt is not None), default=None),
+        )
+        for p in parts
+    )
     return [u for u in joined if u.text]
 
 
