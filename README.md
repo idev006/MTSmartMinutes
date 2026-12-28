@@ -19,8 +19,8 @@ git config core.hooksPath .githooks
 ## ใช้งาน
 
 ```powershell
-.venv\Scripts\mtsm.exe transcribe "samples\meeting.mp3"
-.venv\Scripts\mtsm.exe compare "samples\meeting.mp3" --start 600 --duration 300 --reference "samples\meeting.txt"
+.venv\Scripts\mtsm.exe transcribe "input\meeting.mp3"
+.venv\Scripts\mtsm.exe compare "input\meeting.mp3" --start 600 --duration 300 --reference "input\meeting.txt"
 ```
 
 ผลอยู่ใน `<data_dir>/results` เป็น `.txt` และ `.json` ตั้งชื่อด้วย hash ของไฟล์ต้นฉบับ
@@ -33,7 +33,7 @@ git config core.hooksPath .githooks
 
 เปิดหรือลากไฟล์เสียงมาวาง ตรวจแก้ระหว่างที่ยังถอดอยู่ได้ การแก้บันทึกเองหลังหยุดพิมพ์ 1 วินาที
 กด Enter กลางประโยคเพื่อแยก กด Backspace ที่ต้นประโยคหรือ Delete ที่ท้ายประโยคเพื่อรวม และ Ctrl+Z เพื่อย้อนกลับ
-ปิดโปรแกรมระหว่างถอดแล้วเปิดใหม่ กด "ทำต่อ" ได้ ข้อมูลอยู่ใน `<data_dir>/mtsm.db`
+ปิดโปรแกรมระหว่างถอดแล้วเปิดใหม่ กด "ถอดเสียงต่อ" ได้ ข้อมูลอยู่ใน `<data_dir>/mtsm.db`
 
 ## ตั้งค่าและเปลี่ยนโมเดล
 

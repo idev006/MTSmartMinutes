@@ -22,9 +22,10 @@ ICONS = {
     "stop": "\ue71a",
     "undo": "\ue7a7",
     "redo": "\ue7a6",
-    "next": "\ue74b",
+    "next": "\ue893",
+    "check": "\ue73e",
     "export": "\uede1",
-    "theme": "\ue790",
+    "settings": "\ue713",
     "play": "\ue768",
     "pause": "\ue769",
     "back": "\ueb9e",
@@ -191,7 +192,11 @@ QToolTip {{ background: {t.panel}; color: {t.text}; border: 1px solid {t.line}; 
 #title {{ font-size: 13pt; font-weight: 600; }}
 #muted, #heading {{ color: {t.muted}; }}
 #heading {{ font-size: 9.5pt; font-weight: 600; padding: 10px 6px 2px 6px; }}
-#notice {{ background: {t.warn_back}; color: {t.warn}; padding: 9px 16px; }}
+#job {{ background: {t.row}; }}
+#warning {{ background: {t.warn_back}; }}
+#warning QLabel {{ color: {t.warn}; }}
+#tip {{ background: {t.hover}; color: {t.text}; padding: 9px 16px; }}
+QMenu::section {{ color: {t.muted}; padding: 6px 10px 2px 10px; }}
 QPushButton, QToolButton {{ background: transparent; color: {t.text};
     border: 1px solid transparent; border-radius: 6px; padding: 6px 11px; }}
 QPushButton:hover, QToolButton:hover {{ background: {t.hover}; }}

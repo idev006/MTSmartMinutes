@@ -147,7 +147,7 @@ def test_stop_and_continue_from_the_window(open_window, wav, monkeypatch):
     until(lambda: window.editor.rows)
     window.work.click()
     until(lambda: window.run.state == "cancelled")
-    assert window.work.text().strip() == "ทำต่อ" and window.notice.isVisible()
+    assert window.work.text().strip() == "ถอดเสียงต่อ" and window.notice.isVisible()
     window.work.click()
     until(lambda: completed(window))
     assert not window.work.isEnabled()
@@ -360,3 +360,27 @@ def test_rows_can_change_anywhere_in_the_list(editor):
         assert editor.toPlainText().split("\n") == [r.text for r in rows]
         states = [document.findBlockByNumber(i).userState() for i in range(len(rows))]
         assert states == [r.id for r in rows]
+
+
+def test_the_window_shows_only_what_the_next_step_needs(open_window, wav, monkeypatch):
+    window = open_window()
+    assert window.begin.isVisible() and window.begin.objectName() == "primary"
+    for hidden in (window.side, window.controls, window.export, window.open, window.job):
+        assert not hidden.isVisible()
+    transcribe(window, wav, monkeypatch)
+    until(lambda: completed(window) and window.player.ready)
+    assert window.tip.isVisible() and window.controls.isVisible() and not window.job.isVisible()
+
+    played = []
+    monkeypatch.setattr(window.player, "play_from", lambda *a: played.append(a[0]))
+    rows = window.editor.rows
+    window.unsure.click()
+    until(lambda: window.editor.rows[0].unsure)
+    assert not window.editor.rows[0].reviewed and not window.tip.isVisible()
+    assert window.editor.current == rows[1].id and played == [rows[1].start_ms]
+    for _ in rows:
+        window.done.click()  # the last one is the sentence left for later
+        QTest.qWait(30)
+    until(lambda: not any(r.needs_review for r in window.editor.rows))
+    assert "ครบ" in window.count.text()
+    assert (window.export.objectName(), window.done.objectName()) == ("primary", "outline")

@@ -7,7 +7,7 @@ then sends the new sentences; until then the keyboard is held (`locked`).
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QTextEdit, QWidget
 
 from mtsmartminutes.core.contracts import Sentence
 
-from .messages import short_time
+from .messages import ERRORS, short_time
 from .theme import FONT, Theme
 from .wrap import ThaiWrap, breaks, utf16
 
@@ -40,6 +40,8 @@ class _Gutter(QWidget):
         super().__init__(editor)
         self._paint, self._click = paint, click
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._editor = editor
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -49,6 +51,12 @@ class _Gutter(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._click(event.position())
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._editor.point_at(event.position().y())
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._editor.point_at(None)
 
 
 class TranscriptEditor(QTextEdit):
@@ -74,6 +82,7 @@ class TranscriptEditor(QTextEdit):
         self._dirty: int | None = None
         self._current = 0
         self._playing = 0
+        self._pointed = 0  # the sentence beside the mouse
         self.locked = False
         self.setUndoRedoEnabled(False)
         self.setAcceptRichText(False)
@@ -215,6 +224,13 @@ class TranscriptEditor(QTextEdit):
             self._playing = sentence
             self._refresh()
 
+    def point_at(self, y: float | None) -> None:
+        hit = None if y is None else self._at(y)
+        pointed = hit[0].id if hit else 0
+        if pointed != self._pointed:
+            self._pointed = pointed
+            self._refresh()
+
     def _place(self, sentence: int, position: int, focus: bool) -> None:
         index = self._index.get(sentence)
         if index is None:
@@ -284,7 +300,7 @@ class TranscriptEditor(QTextEdit):
             return
         first, second = sorted((index, index + step))
         if self._rows[first].part != self._rows[second].part:
-            self.refused.emit("รวมประโยคข้ามช่วงงานไม่ได้")
+            self.refused.emit(ERRORS["MERGE_PARTS"])
             return
         self.flush()
         text = self.document().findBlockByNumber(first).text()
@@ -435,6 +451,11 @@ class TranscriptEditor(QTextEdit):
             if row.id == self._playing:
                 bar = QRectF(width - LEFT, box.top() - 8, 4, box.height())
                 painter.fillRect(bar, QColor(self._theme.accent))
+            if row.id in (self._current, self._pointed):  # the time plays the sentence
+                x, y = width - LEFT + 9, box.top() + 9
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(self._theme.accent))
+                painter.drawPolygon([QPointF(x, y), QPointF(x + 9, y + 5.5), QPointF(x, y + 11)])
             painter.setPen(QColor(self._theme.accent))
             text = ("~" if row.start_estimated else "") + short_time(row.start_ms)
             place = QRectF(width - LEFT, box.top() + 2, LEFT - 10, 26)
@@ -450,6 +471,8 @@ class TranscriptEditor(QTextEdit):
                 ("ไม่แน่ใจ", row.unsure, theme.warn, theme.warn_back),
             )
             for (left, width), (label, on, color, back) in zip(_PILLS, marks, strict=True):
+                if not on and row.id != self._pointed:
+                    continue  # the buttons below the page mark the current sentence
                 pill = QRectF(left + 0.5, box.top() + 1.5, width, 26)
                 painter.setPen(QColor(color if on else theme.line))
                 painter.setBrush(QColor(back) if on else Qt.BrushStyle.NoBrush)

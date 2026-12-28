@@ -50,6 +50,14 @@ FILES = "เสียงหรือวิดีโอ (*.mp3 *.wav *.m4a *.mp4 
 SUFFIXES = {".mp3", ".wav", ".m4a", ".mp4", ".mkv"}
 
 
+def _restyle(widget: QWidget, name: str) -> None:
+    if widget.objectName() != name:
+        widget.setObjectName(name)
+        for each in (widget, *widget.findChildren(QWidget)):
+            each.style().unpolish(each)
+            each.style().polish(each)
+
+
 class Bridge(QObject):
     """Brings Core's events and results to the window's thread."""
 
@@ -75,8 +83,14 @@ class StartDialog(QDialog):
         form.setHorizontalSpacing(20)
         form.setVerticalSpacing(12)
         form.addRow("ไฟล์", QLabel(name))
+        more = QCheckBox("ตั้งค่าเพิ่มเติม")
+        form.addRow(more)
         form.addRow("โมเดล", self.profile)
         form.addRow("แบ่งช่วงละ", self.minutes)
+        for field in (self.profile, self.minutes):
+            form.setRowVisible(field, False)
+            more.toggled.connect(lambda on, field=field: form.setRowVisible(field, on))
+        more.toggled.connect(lambda _: QTimer.singleShot(0, self.adjustSize))
         note = QLabel("เสียงไม่ออกจากเครื่องนี้ ระหว่างถอดยังตรวจแก้ส่วนที่เสร็จแล้วได้")
         note.setObjectName("muted")
         form.addRow(note)
@@ -124,26 +138,28 @@ class MainWindow(QMainWindow):
         self.editor = TranscriptEditor(self.theme)
         self.player = Player()
         self._icons: list[tuple[QAbstractButton, str, str]] = []
-        self.open = self._button("เปิดไฟล์เสียง", "open", self.open_file, "Ctrl+O", "primary")
-        self.work = self._button("เริ่มถอดเสียง", "start", self._toggle_work, "", "outline")
+        self.open = self._button("เปิดไฟล์อื่น", "open", self.open_file, "Ctrl+O", "outline")
+        self.begin = self._button("เลือกไฟล์เสียง", "open", self._begin, "", "primary")
+        self.work = QPushButton(objectName="work")
+        self.work.setIconSize(QSize(18, 18))
+        self.work.clicked.connect(self._toggle_work)
         self.undo = self._button(
-            "", "undo", lambda: self._history(self.core.undo), "ย้อนกลับ (Ctrl+Z)"
+            "ย้อนกลับ", "undo", lambda: self._history(self.core.undo), "ยกเลิกการแก้ล่าสุด (Ctrl+Z)"
         )
         self.redo = self._button("", "redo", lambda: self._history(self.core.redo), "ทำซ้ำ (Ctrl+Y)")
-        self.next = self._button("ไปจุดที่ต้องตรวจ", "next", self.go_next)
-        self.export = self._button("ส่งออก", "export", self.export_text, "ส่งออกเป็น txt")
-        self.look = self._theme_menu()
+        self.export = self._button("ส่งออก", "export", self.export_text, "ส่งออกเป็น txt", "outline")
+        self.look = self._settings_menu()
 
-        self.title, self.stage, self.count = QLabel(), QLabel(), QLabel()
+        self.title, self.stage, self.count = QLabel(), QLabel(), QLabel(objectName="muted")
         self.title.setObjectName("title")
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.stage.setObjectName("muted")
         self.bar = QProgressBar(textVisible=False)
-        self.bar.setFixedWidth(180)
+        self.checked = QProgressBar(textVisible=False)
+        self.checked.setFixedWidth(180)
         state = QHBoxLayout()
         state.setSpacing(12)
-        state.addWidget(self.stage)
-        state.addWidget(self.bar)
+        state.addWidget(self.count)
+        state.addWidget(self.checked)
         state.addStretch()
         names = QVBoxLayout()
         names.setSpacing(0)
@@ -152,33 +168,50 @@ class MainWindow(QMainWindow):
         top = QWidget(objectName="top")
         row = QHBoxLayout(top)
         row.setContentsMargins(16, 10, 16, 10)
-        row.addWidget(self.open)
-        row.addWidget(self.work)
-        row.addSpacing(12)
         row.addLayout(names, 1)
-        for widget in (self.undo, self.redo, self.next, self.export, self.look):
+        for widget in (self.undo, self.redo, self.open, self.export, self.look):
             row.addWidget(widget)
 
-        self.meetings, self.parts = CardList("การประชุม"), CardList("ช่วงงาน")
+        self.meetings, self.parts = CardList("การประชุม"), CardList("ช่วงเวลา")
         self.meetings.currentItemChanged.connect(self._on_meeting)
         self.parts.itemClicked.connect(self._go_to_part)
         self.parts.setSelectionMode(CardList.SelectionMode.NoSelection)
-        side = QWidget(objectName="side")
-        column = QVBoxLayout(side)
+        self.side = QWidget(objectName="side")
+        column = QVBoxLayout(self.side)
         column.setContentsMargins(8, 4, 8, 8)
         column.setSpacing(2)
-        for heading, widget, share in (("การประชุม", self.meetings, 2), ("ช่วงงาน", self.parts, 3)):
-            column.addWidget(QLabel(heading, objectName="heading"))
-            column.addWidget(widget, share)
+        self.parts_heading = QLabel("ไปที่ช่วงเวลา", objectName="heading")
+        column.addWidget(QLabel("การประชุมทั้งหมด", objectName="heading"))
+        column.addWidget(self.meetings, 2)
+        column.addWidget(self.parts_heading)
+        column.addWidget(self.parts, 3)
 
-        self.notice = QLabel(objectName="notice", wordWrap=True)
+        self.notice = QLabel(wordWrap=True)
+        self.job = QWidget(objectName="job")  # what happens to this recording, and one button
+        job = QHBoxLayout(self.job)
+        job.setContentsMargins(16, 8, 16, 8)
+        job.setSpacing(16)
+        job.addWidget(self.notice, 1)
+        job.addWidget(self.stage)
+        job.addWidget(self.bar, 1)
+        job.addWidget(self.work)
+        self.tip = QLabel(
+            'กดเวลาด้านซ้ายเพื่อฟัง แก้ข้อความได้เลย แล้วกด "ตรวจแล้ว ไปประโยคถัดไป" ด้านล่าง',
+            objectName="tip",
+            wordWrap=True,
+        )
         controls = QWidget(objectName="controls")
-        line = QHBoxLayout(controls)
-        line.setContentsMargins(16, 8, 16, 8)
-        self.back = self._button("3 วิ", "back", self.go_back, "ย้อน 3 วินาที (F7)")
+        self.controls = controls
+        both = QVBoxLayout(controls)
+        both.setContentsMargins(16, 8, 16, 10)
+        both.setSpacing(6)
+        track, line = QHBoxLayout(), QHBoxLayout()
+        both.addLayout(track)
+        both.addLayout(line)
+        self.back = self._button("3 วินาที", "back", self.go_back, "ย้อน 3 วินาที (F7)")
         self.play = self._button("", "play", self.toggle_play, "เล่นหรือหยุด (F8)", "play")
         self.play.setFixedSize(40, 40)
-        self.repeat_button = self._button("ฟังซ้ำ", "repeat", self.repeat, "ฟังประโยคนี้ซ้ำ (F9)")
+        self.repeat_button = self._button("ฟังประโยคนี้ซ้ำ", "repeat", self.repeat, "ฟังประโยคนี้ซ้ำ (F9)")
         self.where = QLabel("00:00")
         self.slider = QSlider(Qt.Orientation.Horizontal, accessibleName="ตำแหน่งเสียง")
         self.slider.sliderMoved.connect(self.player.seek)
@@ -186,13 +219,20 @@ class MainWindow(QMainWindow):
         speed = QComboBox(accessibleName="ความเร็วเสียง")
         speed.addItems([f"{s:g}×" for s in SPEEDS])
         speed.currentIndexChanged.connect(lambda i: self.player.set_speed(SPEEDS[i]))
-        self.pause_box = QCheckBox("หยุดเสียงเมื่อพิมพ์")
-        self.pause_box.setChecked(self.core.config.ui.pause_on_typing)
-        for widget in (self.back, self.play, self.repeat_button, self.where):
+        self.unsure = self._button(
+            "ไม่แน่ใจ ข้ามไปก่อน", "next", self.skip, "ทำเครื่องหมายไว้กลับมาฟังใหม่", "outline"
+        )
+        self.done = self._button(
+            "ตรวจแล้ว ไปประโยคถัดไป", "check", self.accept_and_next, "Ctrl+Enter", "primary"
+        )
+        track.addWidget(self.where)
+        track.addWidget(self.slider, 1)
+        track.addWidget(self.total)
+        for widget in (self.play, self.back, self.repeat_button, speed):
             line.addWidget(widget)
-        line.addWidget(self.slider, 1)
-        for widget in (self.total, speed, self.pause_box):
-            line.addWidget(widget)
+        line.addStretch()
+        line.addWidget(self.unsure)
+        line.addWidget(self.done)
         for widget in controls.findChildren(QWidget):
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the cursor stays in the text
         self.play_controls = (self.play, self.back, self.repeat_button, self.slider)
@@ -204,11 +244,12 @@ class MainWindow(QMainWindow):
         page = QVBoxLayout(centre)
         page.setContentsMargins(0, 0, 0, 0)
         page.setSpacing(0)
-        page.addWidget(self.notice)
+        page.addWidget(self.job)
+        page.addWidget(self.tip)
         page.addWidget(self.pages, 1)
         page.addWidget(controls)
         split = QSplitter(handleWidth=1, childrenCollapsible=False)
-        split.addWidget(side)
+        split.addWidget(self.side)
         split.addWidget(centre)
         split.setStretchFactor(1, 1)
         split.setSizes([280, 1080])
@@ -219,7 +260,6 @@ class MainWindow(QMainWindow):
         rows.addWidget(top)
         rows.addWidget(split, 1)
         self.setCentralWidget(whole)
-        self.statusBar().addPermanentWidget(self.count)
         self.statusBar().setSizeGripEnabled(False)
         self.statusBar().setContentsMargins(10, 0, 10, 0)
 
@@ -245,7 +285,6 @@ class MainWindow(QMainWindow):
         self.player.moved.connect(self._on_moved)
         self.player.state_changed.connect(self._on_playing)
         self.look_changed()
-        self._show_run()
 
     def _button(self, text: str, icon_name: str, use: Callable, tip="", kind="") -> QPushButton:
         button = QPushButton(
@@ -267,22 +306,29 @@ class MainWindow(QMainWindow):
         self.welcome_text = QLabel(objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
         for label in (self.welcome_icon, self.welcome_title, self.welcome_text):
             column.addWidget(label)
+        column.addSpacing(12)
+        column.addWidget(self.begin, alignment=Qt.AlignmentFlag.AlignCenter)
         column.addStretch()
         return page
 
-    def _theme_menu(self) -> QToolButton:
-        button = QToolButton(toolTip="ธีมหน้าจอ", accessibleName="ธีมหน้าจอ")
+    def _settings_menu(self) -> QToolButton:
+        button = QToolButton(toolTip="ตั้งค่า", accessibleName="ตั้งค่า")
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         button.setIconSize(QSize(18, 18))
         menu, group = QMenu(button), QActionGroup(self)
+        menu.addSection("หน้าจอ")
         for name, label in THEMES.items():
             choice = menu.addAction(label)
             choice.setCheckable(True)
             choice.setChecked(name == self._theme_name)
             choice.triggered.connect(lambda _=False, name=name: self.choose_theme(name))
             group.addAction(choice)
+        menu.addSection("เสียง")
+        self.pause_box = menu.addAction("หยุดเสียงเมื่อพิมพ์")
+        self.pause_box.setCheckable(True)
+        self.pause_box.setChecked(self.core.config.ui.pause_on_typing)
         button.setMenu(menu)
-        self._icons.append((button, "theme", "text"))
+        self._icons.append((button, "settings", "text"))
         return button
 
     # Appearance
@@ -312,6 +358,7 @@ class MainWindow(QMainWindow):
             cards.theme = theme
             cards.viewport().update()
         self._on_playing(self.player.playing)
+        self._show_run()
 
     def _on_playing(self, on: bool) -> None:
         self.play.setIcon(icon("pause" if on else "play", self.theme.on_accent, self.theme.muted))
@@ -456,8 +503,8 @@ class MainWindow(QMainWindow):
             if 0 < part.progress < 1:
                 state += f" {part.progress:.0%}"
             own = [r for r in rows if r.part == part.seq]
-            if own:
-                state += f" · ตรวจแล้ว {sum(not r.needs_review for r in own)}/{len(own)}"
+            if own and part.state == "done":
+                state = f"ตรวจแล้ว {sum(not r.needs_review for r in own)} จาก {len(own)}"
             span = f"{short_time(part.start_ms)} – {short_time(part.end_ms)}"
             tone = {"failed": "bad", "running": "accent"}.get(part.state, "muted")
             running = part.progress if 0 < part.progress < 1 else None
@@ -470,49 +517,87 @@ class MainWindow(QMainWindow):
         self.total.setText(short_time(length))
         self.pages.setCurrentIndex(1 if rows else 0)
         busy = bool(run) and run.state in ("queued", "running")
-        self.bar.setVisible(busy)
+        self.side.setVisible(self.meetings.count() > 0)
+        several = bool(run) and len(run.parts) > 1
+        self.parts_heading.setVisible(several)
+        self.parts.setVisible(several)
         self.bar.setRange(0, 1000 if run and run.parts else 0)
         self.bar.setValue(round(1000 * run.progress) if run else 0)
-        if run and not busy:
-            self.stage.setText(STATES[run.state])
-        elif run and self._speech_began and run.progress > self._speech_began[1]:
+        if busy and self._speech_began and run.progress > self._speech_began[1]:
             began, before = self._speech_began
             left = (time.monotonic() - began) * (1 - run.progress) / (run.progress - before)
             self.stage.setText(f"กำลังถอดเสียง เหลืออีกราว {max(1, round(left / 60))} นาที")
-        labels = {None: "เริ่มถอดเสียง", "queued": "หยุดถอด", "running": "หยุดถอด"}
-        self.work.setText(" " + labels.get(run.state if run else None, "ทำต่อ"))
-        working = bool(run) and run.state in ("queued", "running")
-        name = "stop" if working else "start"
-        self.work.setIcon(icon(name, self.theme.text, self.theme.muted))
-        self.work.setVisible(self._meeting is not None and not (run and run.state == "completed"))
-        self.work.setEnabled(self._meeting is not None and not (run and run.state == "completed"))
-        for item in (self.undo, self.redo, self.next, self.export):
-            item.setEnabled(bool(rows))
-        for widget in self.play_controls:
-            widget.setEnabled(bool(rows))
+        finished = bool(run) and run.state == "completed"
+        self.work.setText(" หยุดถอดเสียง" if busy else " ถอดเสียงต่อ")
+        self.work.setIcon(
+            icon(
+                "stop" if busy else "start",
+                self.theme.text if busy else self.theme.on_accent,
+                self.theme.muted,
+            )
+        )
+        self.work.setEnabled(bool(run) and not finished)
+        self.job.setVisible(bool(run) and not finished)
+        for widget in (self.stage, self.bar):
+            widget.setVisible(busy)
+        self.notice.setVisible(not busy)
+        _restyle(self.job, "job" if busy else "warning")
+        _restyle(self.work, "outline" if busy else "primary")
+
         left = sum(r.needs_review for r in rows)
-        self.count.setText(f"ต้องตรวจอีก {left} จาก {len(rows)} ประโยค" if rows else "")
+        ready = bool(rows) and finished and not left
+        self.controls.setVisible(bool(rows))
+        self.open.setVisible(self.meetings.count() > 0)
+        for widget in (self.undo, self.redo, self.export):
+            widget.setVisible(bool(rows))
+        for widget in (self.count, self.checked):
+            widget.setVisible(bool(rows))
+        self.count.setText(
+            "ตรวจครบแล้ว ส่งออกได้เลย"
+            if ready
+            else f"ตรวจแล้ว {len(rows) - left} จาก {len(rows)} ประโยค"
+        )
+        self.checked.setRange(0, max(len(rows), 1))
+        self.checked.setValue(len(rows) - left)
+        # One filled button at a time: the next thing to do.
+        _restyle(self.export, "primary" if ready else "outline")
+        color = self.theme.on_accent if ready else self.theme.text
+        self.export.setIcon(icon("export", color, self.theme.muted))
+        _restyle(self.done, "outline" if ready else "primary")
+        color = self.theme.text if ready else self.theme.on_accent
+        self.done.setIcon(icon("check", color, self.theme.muted))
+        self.tip.setVisible(
+            finished and bool(rows) and not any(r.reviewed or r.unsure for r in rows)
+        )
         self._show_notice()
 
     def _show_notice(self) -> None:
-        run, text = self.run, ""
-        title, more = "กำลังเตรียมข้อความ", "ประโยคแรกจะแสดงที่นี่เมื่อถอดเสียงเสร็จหนึ่งช่วงสั้น"
-        if self._meeting is None:
-            title, more = "ลากไฟล์ประชุมมาวางที่นี่", 'หรือกด "เปิดไฟล์เสียง" ด้านบน · mp3 wav m4a mp4 mkv'
-        elif run is None:
-            title, more = "ยังไม่ได้ถอดเสียงไฟล์นี้", 'กด "เริ่มถอดเสียง" ด้านบน'
-        elif run.state in ("failed", "incomplete") and run.error_code:
+        run = self.run
+        text = "ไฟล์นี้ยังถอดเสียงไม่ครบ ทำต่อจากจุดที่ค้างได้"
+        if run and run.state in ("failed", "incomplete") and run.error_code:
             text = error_text(run.error_code)
-        elif run.state == "incomplete":
-            text = 'มีช่วงที่ถอดไม่สำเร็จ กด "ทำต่อ" เพื่อถอดเฉพาะส่วนที่ขาด'
-        elif run.state in ("cancelled", "interrupted"):
-            text = 'งานนี้ยังถอดไม่ครบ กด "ทำต่อ" เพื่อถอดจากจุดที่ค้าง'
-        if run and run.state not in ("queued", "running"):
-            title, more = "ยังไม่มีข้อความ", ""
+        elif run and run.state == "incomplete":
+            text = "มีบางช่วงที่ถอดไม่สำเร็จ ลองใหม่เฉพาะส่วนที่ขาดได้"
+        self.notice.setText(text)
+        title, more, button = "ยังไม่มีข้อความ", "", ""
+        if self._meeting is None:
+            title, more = "ลากไฟล์เสียงประชุมมาวางที่นี่", "mp3 wav m4a mp4 mkv"
+            button = "เลือกไฟล์เสียง"
+        elif run is None:
+            title, more = "ยังไม่ได้ถอดเสียงไฟล์นี้", "เสียงไม่ออกจากเครื่องนี้"
+            button = "เริ่มถอดเสียง"
+        elif run.state in ("queued", "running"):
+            title, more = "กำลังถอดเสียง", "ข้อความแรกจะขึ้นที่นี่ในอีกสักครู่ แล้วเริ่มตรวจได้ทันที"
         self.welcome_title.setText(title)
         self.welcome_text.setText(more)
-        self.notice.setText(text)
-        self.notice.setVisible(bool(text))
+        self.begin.setText(f" {button}")
+        self.begin.setVisible(bool(button))
+
+    def _begin(self) -> None:
+        if self._meeting is None:
+            self.open_file()
+        else:
+            self._toggle_work()
 
     def _toggle_work(self) -> None:
         if self.run is None:
@@ -594,20 +679,28 @@ class MainWindow(QMainWindow):
         self._reload_sentences(shown)
 
     def accept_and_next(self) -> None:
+        self._mark_and_next(reviewed=True, unsure=False)
+
+    def skip(self) -> None:
+        self._mark_and_next(reviewed=False, unsure=True)
+
+    def _mark_and_next(self, reviewed: bool, unsure: bool) -> None:
         self.editor.flush()
         row = self.editor.row(self.editor.current)
         if row:
-            self._save_review(row.id, True, row.unsure)
-            self.go_next()
+            self._save_review(row.id, reviewed, unsure)
+            if self.go_next():
+                self.repeat()  # the next sentence is heard at once
 
-    def go_next(self) -> None:
+    def go_next(self) -> bool:
         rows = self.editor.rows
         here = next((i for i, r in enumerate(rows) if r.id == self.editor.current), -1)
         for row in rows[here + 1 :] + rows[: max(here, 0)]:
             if row.needs_review:
                 self.editor.go_to(row.id)
-                return
+                return True
         self.say("ไม่มีประโยคอื่นที่ต้องตรวจ")
+        return False
 
     def _go_to_part(self, item: QListWidgetItem) -> None:
         seq = item.data(Qt.ItemDataRole.UserRole)
