@@ -1,0 +1,28 @@
+# Single source of truth for settings. Put local changes in config/user.toml
+# (only the keys that differ); that file is not committed.
+
+[app]
+data_dir = "F:/MTSmartMinutes-data"
+
+[audio]
+ffmpeg = "ffmpeg"
+max_segment_sec = 28.0
+silence_dbfs = -60.0     # a segment quieter than this everywhere is not sent to the model
+denoise = false
+
+[asr]
+profile = "fast"
+
+[asr.profiles.fast]
+adapter = "pythaiasr"
+model = "paxa_poopeyasr_int8"
+options = { pauses_in_spans = true }
+
+[asr.profiles.accurate]
+adapter = "pythaiasr"
+model = "openthai_asr_offline"
+options = { timestamps = false, num_beams = 1 }
+
+[asr.profiles.visai]
+adapter = "pythaiasr"
+model = "visai_openspeech_offline_int8"

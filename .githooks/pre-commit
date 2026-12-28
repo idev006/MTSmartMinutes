@@ -1,0 +1,4 @@
+#!/bin/sh
+# Lint, format check and the full fast test suite. Enable once: git config core.hooksPath .githooks
+PY=.venv/Scripts/python.exe
+$PY -m ruff check . && $PY -m ruff format --check . && $PY -m pytest -q

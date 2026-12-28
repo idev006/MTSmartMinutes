@@ -1,0 +1,81 @@
+"""Every engine must pass the same tests. Real models: pytest -m model."""
+
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from mtsmartminutes.core.config import load_config, parse_config
+from mtsmartminutes.core.contracts import SAMPLE_RATE, TextSpan
+from mtsmartminutes.core.registry import create_asr
+from mtsmartminutes.core.service import sha256, transcribe_file
+from mtsmartminutes.engines.asr.pythaiasr_adapter import expose_pauses
+
+REAL = [pytest.param(name, marks=pytest.mark.model) for name in load_config().asr.profiles]
+
+
+@pytest.mark.parametrize("profile", ["fake", *REAL])
+def test_engine_contract(config, profile):
+    engine = create_asr(config.asr.get(profile), config)
+    assert engine.name
+    rng = np.random.default_rng(1)
+    noise = rng.normal(0, 0.05, 3 * SAMPLE_RATE).astype(np.float32)
+    for samples in (noise, np.zeros(2 * SAMPLE_RATE, np.float32), noise[: SAMPLE_RATE // 5]):
+        previous = 0.0
+        for span in engine.transcribe(samples):
+            assert previous <= span.start <= span.end <= len(samples) / SAMPLE_RATE + 0.01
+            previous = span.start
+
+
+def test_model_is_changed_by_config_alone(config_data, wav):
+    config_data["asr"]["profiles"]["other"] = {"adapter": "fake", "model": "ข"}
+    config = parse_config(config_data)
+    first = transcribe_file(wav, config)
+    second = transcribe_file(wav, config, "other")
+    assert (first.engine, second.engine) == ("fake/ก", "fake/ข")
+    assert first.text.replace("ก", "ข") == second.text
+
+
+def test_source_is_untouched_and_times_cover_the_requested_part(config, wav):
+    before = sha256(wav)
+    result = transcribe_file(wav, config, start=10, duration=40)
+    assert sha256(wav) == before == result.source_sha256
+    assert result.utterances[0].start == 10
+    assert result.utterances[-1].end == pytest.approx(50, abs=0.1)
+
+
+_OFFLINE = """
+import json, socket, sys
+def blocked(*args, **kwargs): raise OSError("network is blocked by the test")
+socket.socket.connect = socket.create_connection = socket.getaddrinfo = blocked
+import numpy as np
+from mtsmartminutes.core.config import load_config
+from mtsmartminutes.core.registry import create_asr
+config = load_config()
+engine = create_asr(config.asr.get(sys.argv[1]), config)
+print(json.dumps(len(engine.transcribe(np.zeros(16000, np.float32)))))
+"""
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("profile", list(load_config().asr.profiles))
+def test_downloaded_model_runs_without_network(profile):
+    environment = os.environ | {"PYTHONIOENCODING": "utf-8"}
+    run = subprocess.run(
+        [sys.executable, "-c", _OFFLINE, profile],
+        capture_output=True,
+        encoding="utf-8",
+        env=environment,
+    )
+    assert run.returncode == 0, run.stderr[-800:]
+    assert json.loads(run.stdout.splitlines()[-1]) >= 0
+
+
+def test_pause_hidden_in_a_syllable_becomes_a_gap():
+    spans = [TextSpan(0, 0.2, "ก"), TextSpan(0.2, 0.4, "ข"), TextSpan(0.4, 1.6, "ค")]
+    result = expose_pauses(spans)
+    assert result[:2] == spans[:2]
+    assert (result[2].start, result[2].end, result[2].text) == (pytest.approx(1.2), 1.6, "ค")

@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mtsmartminutes"
+version = "0.1.0"
+description = "Thai meeting transcription for Windows"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "psutil",
+    "pythaiasr==2.6.2",
+    "rapidfuzz",
+    "sentencepiece",
+]
+
+[project.optional-dependencies]
+# Needed only by profiles that run a Whisper model (openthai_asr_offline).
+whisper = ["torch", "torchaudio", "transformers<5", "accelerate"]
+dev = ["pytest", "ruff", "import-linter"]
+
+[project.scripts]
+mtsm = "mtsmartminutes.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not model'"
+markers = ["model: runs real speech models (pytest -m model)"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.importlinter]
+root_package = "mtsmartminutes"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core knows nothing about engines, CLI or UI toolkits"
+type = "forbidden"
+source_modules = ["mtsmartminutes.core"]
+forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.cli", "PySide6"]
+
+[[tool.importlinter.contracts]]
+name = "Sub engines do not call each other"
+type = "independence"
+modules = ["mtsmartminutes.engines.asr", "mtsmartminutes.engines.media"]

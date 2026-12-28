@@ -1,0 +1,130 @@
+"""The only module that reads configuration files."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import MISSING, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    data_dir: str
+
+
+@dataclass(frozen=True)
+class AudioConfig:
+    ffmpeg: str
+    max_segment_sec: float
+    silence_dbfs: float
+    denoise: bool
+
+    def __post_init__(self) -> None:
+        if not 2 <= self.max_segment_sec <= 30:
+            raise ConfigError("audio.max_segment_sec must be between 2 and 30")
+
+
+@dataclass(frozen=True)
+class AsrProfile:
+    adapter: str
+    model: str
+    options: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AsrConfig:
+    profile: str
+    profiles: dict[str, AsrProfile]
+
+    def __post_init__(self) -> None:
+        self.get(self.profile)
+
+    def get(self, name: str) -> AsrProfile:
+        if name not in self.profiles:
+            known = ", ".join(sorted(self.profiles))
+            raise ConfigError(f"asr.profile: unknown profile {name!r} (known: {known})")
+        return self.profiles[name]
+
+
+@dataclass(frozen=True)
+class Config:
+    app: AppConfig
+    audio: AudioConfig
+    asr: AsrConfig
+
+
+_TYPES = {"str": str, "bool": bool, "dict": dict, "float": float}
+
+
+def _build(cls: type, data: Any, where: str) -> Any:
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: expected a table")
+    known = {f.name: f for f in fields(cls)}
+    for key in data:
+        if key not in known:
+            raise ConfigError(f"{where}.{key}: unknown setting")
+    values = {}
+    for name, spec in known.items():
+        if name not in data:
+            if spec.default is MISSING and spec.default_factory is MISSING:
+                raise ConfigError(f"{where}.{name}: missing")
+            continue
+        value = data[name]
+        expected = _TYPES[str(spec.type)]
+        if expected is float and type(value) is int:
+            value = float(value)
+        if type(value) is not expected:
+            raise ConfigError(f"{where}.{name}: expected {spec.type}, got {type(value).__name__}")
+        values[name] = value
+    return cls(**values)
+
+
+def _merge(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        both_tables = isinstance(value, dict) and isinstance(merged.get(key), dict)
+        merged[key] = _merge(merged[key], value) if both_tables else value
+    return merged
+
+
+def _read(path: Path) -> dict:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+
+
+def parse_config(data: dict) -> Config:
+    for key in data:
+        if key not in ("app", "audio", "asr"):
+            raise ConfigError(f"{key}: unknown section")
+    asr = data.get("asr", {})
+    for key in asr:
+        if key not in ("profile", "profiles"):
+            raise ConfigError(f"asr.{key}: unknown setting")
+    if not isinstance(asr.get("profile"), str):
+        raise ConfigError("asr.profile: missing or not a string")
+    profiles = {
+        name: _build(AsrProfile, table, f"asr.profiles.{name}")
+        for name, table in asr.get("profiles", {}).items()
+    }
+    return Config(
+        app=_build(AppConfig, data.get("app", {}), "app"),
+        audio=_build(AudioConfig, data.get("audio", {}), "audio"),
+        asr=AsrConfig(profile=asr["profile"], profiles=profiles),
+    )
+
+
+def load_config(config_dir: Path = CONFIG_DIR) -> Config:
+    data = _read(config_dir / "default.toml")
+    user = config_dir / "user.toml"
+    if user.exists():
+        data = _merge(data, _read(user))
+    return parse_config(data)
