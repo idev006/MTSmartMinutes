@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QFont,
     QKeySequence,
     QPainter,
+    QPen,
     QTextBlockFormat,
     QTextCursor,
     QTextOption,
@@ -502,9 +503,10 @@ class TranscriptEditor(QTextEdit):
         if card:
             painter = QPainter(self.viewport())
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(0, 0, 0, 3 if self._theme.window > "#8" else 6))
-            for spread in range(1, EDGE, 2):  # a soft shadow, a little lower than the card
+            # A soft shadow as rings, a little lower than the card; filling it takes longer.
+            strength = 3 if self._theme.window > "#8" else 6
+            for spread in range(-3, EDGE, 2):  # the first ones show only below the card
+                painter.setPen(QPen(QColor(0, 0, 0, strength * (EDGE - spread + 1) // 2), 2))
                 around = card.adjusted(-spread, 3 - spread, spread, 3 + spread)
                 painter.drawRoundedRect(around, 12 + spread, 12 + spread)
             painter.setPen(QColor(self._theme.line))
