@@ -26,6 +26,7 @@ options = { pauses_in_spans = true }
 [asr.profiles.accurate]
 adapter = "pythaiasr"
 model = "openthai_asr_offline"
+needs = "torch"          # offered only where this package is installed
 options = { timestamps = false, num_beams = 1 }
 
 [asr.profiles.visai]

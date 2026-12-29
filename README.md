@@ -3,7 +3,9 @@
 ถอดเสียงประชุมภาษาไทยบน Windows โดยไฟล์เสียงไม่ออกจากเครื่อง
 เอกสารโครงการ: [doc/README.md](doc/README.md) · การตัดสินใจ: [doc/decisions.md](doc/decisions.md)
 
-## ติดตั้ง
+ติดตั้งบนเครื่องผู้ใช้จากไฟล์ zip: [doc/07-install-guide.md](doc/07-install-guide.md) · รับช่วงโครงการ: [doc/08-handoff.md](doc/08-handoff.md)
+
+## ติดตั้งสำหรับพัฒนา
 
 ต้องมี Python 3.12 ขึ้นไป และ FFmpeg ใน PATH
 
@@ -30,6 +32,8 @@ data_dir = "D:/MTSmartMinutes-data"
 |---|---|
 | `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` (tag `speaker-segmentation-models`) | แตกไฟล์ใน `segmentation/` |
 | `wespeaker_en_voxceleb_CAM++.onnx` (tag `speaker-recongition-models`) | `embedding/` |
+
+ตรวจว่าทุกส่วนใช้ได้: `.venv\Scripts\mtsm.exe check`
 
 ## ใช้งาน
 

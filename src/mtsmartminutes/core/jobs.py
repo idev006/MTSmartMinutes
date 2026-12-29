@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from importlib.util import find_spec
 from pathlib import Path
 
 from . import registry, worker
@@ -109,7 +110,9 @@ class CoreEngine:
     # Commands
 
     def profiles(self) -> list[str]:
-        return list(self.config.asr.profiles)
+        """Those that this machine can run."""
+        known = self.config.asr.profiles.items()
+        return [name for name, p in known if not p.needs or find_spec(p.needs)]
 
     def import_media(self, path: Path) -> Future[int]:
         def add() -> int:

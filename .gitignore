@@ -9,6 +9,8 @@ config/user.toml
 input/
 samples/
 results/
+dist/
+runtime/
 *.db
 *.onnx
 *.safetensors

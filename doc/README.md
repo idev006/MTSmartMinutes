@@ -15,7 +15,9 @@
 | สถานะงานปัจจุบัน | [06-kanban.md](06-kanban.md) | ผู้จัดการโครงการ |
 | การตัดสินใจและเหตุผล | [decisions.md](decisions.md) | ทุกคน (owner อนุมัติ) |
 | ผลเทียบโมเดล ความแม่นยำ ความเร็ว และสัญญาอนุญาตของโมเดล | [benchmarks.md](benchmarks.md) | วิศวกรเสียง |
-| วิธีติดตั้งและใช้งาน | [../README.md](../README.md) | นักพัฒนา |
+| วิธีติดตั้งจาก zip บนเครื่องผู้ใช้ (ต้นฉบับของ `INSTALL-GUIDE.pdf`) | [07-install-guide.md](07-install-guide.md) | นักพัฒนา |
+| สภาพโครงการตอนส่งมอบ และสิ่งที่ผู้รับช่วงต้องรู้ | [08-handoff.md](08-handoff.md) | ผู้จัดการโครงการ |
+| เตรียมเครื่องพัฒนาและใช้งานจากคำสั่ง | [../README.md](../README.md) | นักพัฒนา |
 | ค่าตั้งต้นและรายการโมเดลที่ใช้ | [../config/default.toml](../config/default.toml) | นักพัฒนา |
 | เวอร์ชันและ dependency | [../pyproject.toml](../pyproject.toml) | นักพัฒนา |
 

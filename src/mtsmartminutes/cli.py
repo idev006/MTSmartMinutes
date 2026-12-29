@@ -1,4 +1,4 @@
-"""Command line shell: transcribe one file, or compare model profiles on it."""
+"""Command line shell: transcribe a file, compare model profiles, or check the installation."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import psutil
 
+from mtsmartminutes.core import registry
 from mtsmartminutes.core.config import ConfigError, load_config
-from mtsmartminutes.core.contracts import Transcript, clock
+from mtsmartminutes.core.contracts import SAMPLE_RATE, Transcript, clock
 from mtsmartminutes.core.service import transcribe_file
 from mtsmartminutes.core.text import score
 
@@ -84,6 +86,38 @@ def _compare(args: argparse.Namespace) -> int:
     return int(failed)
 
 
+def _check(args: argparse.Namespace) -> int:
+    """Try every part that a transcription needs, without a recording."""
+    config = load_config()
+    second = np.random.default_rng(0).normal(0, 0.01, SAMPLE_RATE).astype(np.float32)
+
+    def ffmpeg() -> None:
+        run = [config.audio.ffmpeg, "-hide_banner", "-version"]
+        subprocess.run(run, capture_output=True, check=True)
+
+    def window() -> None:
+        import PySide6.QtMultimedia
+        import PySide6.QtWidgets  # noqa: F401
+
+    parts = {
+        "FFmpeg": ffmpeg,
+        "speech model": lambda: registry.create_asr(
+            config.asr.get(config.asr.profile), config
+        ).transcribe(second),
+        "speaker model": lambda: registry.create_diarizer(config),
+        "window": window,
+    }
+    failed = False
+    for name, attempt in parts.items():
+        try:
+            attempt()
+            print(f"OK      {name}", flush=True)
+        except Exception as exc:  # whatever is wrong, the other parts are still worth knowing
+            failed = True
+            print(f"FAILED  {name}: {type(exc).__name__}: {exc}", flush=True)
+    return int(failed)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
@@ -101,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             command.add_argument("--profiles", help="comma separated; default: all")
             command.add_argument("--reference", type=Path, help="correct transcript, UTF-8 text")
+    check = commands.add_parser("check", help="try every part of the installation")
+    check.set_defaults(handler=_check)
     args = parser.parse_args(argv)
     try:
         return args.handler(args)

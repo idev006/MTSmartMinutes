@@ -52,6 +52,7 @@ class AsrProfile:
     adapter: str
     model: str
     options: dict = field(default_factory=dict)
+    needs: str = ""  # a package that is not installed with the program itself
 
 
 @dataclass(frozen=True)

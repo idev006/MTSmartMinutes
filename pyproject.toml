@@ -21,6 +21,8 @@ dependencies = [
 [project.optional-dependencies]
 # Needed only by profiles that run a Whisper model (openthai_asr_offline).
 whisper = ["torch", "torchaudio", "transformers<5", "accelerate"]
+# FFmpeg as a package, for machines that do not have it (installer/install.ps1).
+ffmpeg = ["imageio-ffmpeg"]
 dev = ["pytest", "ruff", "import-linter"]
 
 [project.scripts]
