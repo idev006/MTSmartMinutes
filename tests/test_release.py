@@ -26,10 +26,16 @@ def test_package_holds_the_program_and_nothing_private():
     assert all(allowed.match(source) for source in build.FILES)
 
 
-def test_package_brings_the_models_that_the_settings_name():
+def test_installer_downloads_the_models_that_the_settings_name():
     config = parse_config(_read(CONFIG_DIR / "default.toml"))
-    assert config.diarization.segmentation in build.MODELS
-    assert config.diarization.embedding in build.MODELS
+    lines = (ROOT / "installer" / "models.txt").read_text(encoding="utf-8").splitlines()
+    models = [line.split("  ") for line in lines if not line.startswith("#")]
+    names = [name for _, name, _ in models]
+    assert config.diarization.segmentation in names
+    assert config.diarization.embedding in names
+    for digest, _, url in models:
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+        assert re.match(r"https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/", url), url
     assert config.asr.get(config.asr.profile).model == "visai_openspeech_offline_int8"
 
 
