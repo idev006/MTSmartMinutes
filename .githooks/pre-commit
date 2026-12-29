@@ -1,0 +1,13 @@
+#!/bin/sh
+# Lint, format check and the full fast test suite. Enable once: git config core.hooksPath .githooks
+# The suite runs as three independent groups at once; the last takes every other test file.
+PY=.venv/Scripts/python.exe
+$PY -m ruff check . && $PY -m ruff format --check . || exit 1
+test_group() { $PY -m pytest -q -p no:cacheprovider "$@"; }
+UI=tests/test_ui.py CORE=tests/test_core_engine.py
+test_group $UI & ui=$!
+test_group $CORE & core=$!
+test_group --ignore=$UI --ignore=$CORE & rest=$!
+failed=0
+for group in $ui $core $rest; do wait $group || failed=1; done
+exit $failed

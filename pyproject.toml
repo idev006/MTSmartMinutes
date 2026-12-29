@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mtsmartminutes"
+version = "0.1.0"
+description = "Thai meeting transcription for Windows"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "psutil",
+    "PySide6",
+    "pythaiasr==2.6.2",
+    "rapidfuzz",
+    "sentencepiece",
+    "onnxruntime",
+    "sherpa-onnx==2.0.4",
+]
+
+[project.optional-dependencies]
+# Needed only by profiles that run a Whisper model (openthai_asr_offline).
+whisper = ["torch", "torchaudio", "transformers<5", "accelerate"]
+# FFmpeg as a package, for machines that do not have it (installer/install.ps1).
+ffmpeg = ["imageio-ffmpeg"]
+dev = ["pytest", "ruff", "import-linter"]
+
+[project.scripts]
+mtsm = "mtsmartminutes.cli:main"
+
+[project.gui-scripts]
+mtsm-app = "mtsmartminutes.ui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"mtsmartminutes.ui" = ["icons/*.svg", "thai_words.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not model'"
+markers = ["model: runs real speech models (pytest -m model)"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.importlinter]
+root_package = "mtsmartminutes"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core knows nothing about engines, CLI or UI toolkits"
+type = "forbidden"
+source_modules = ["mtsmartminutes.core"]
+forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.cli", "mtsmartminutes.ui", "PySide6"]
+
+[[tool.importlinter.contracts]]
+name = "Sub engines do not call each other"
+type = "independence"
+modules = ["mtsmartminutes.engines.asr", "mtsmartminutes.engines.media", "mtsmartminutes.engines.diarization", "mtsmartminutes.engines.export"]
+
+[[tool.importlinter.contracts]]
+name = "The desktop shell uses Core only"
+type = "forbidden"
+source_modules = ["mtsmartminutes.ui"]
+forbidden_modules = ["mtsmartminutes.engines", "mtsmartminutes.core.store", "sqlite3"]
+allow_indirect_imports = true

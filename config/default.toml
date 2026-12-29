@@ -1,0 +1,39 @@
+# Single source of truth for settings. Put local changes in config/user.toml
+# (only the keys that differ); that file is not committed.
+
+[app]
+data_dir = "F:/MTSmartMinutes-data"
+
+[audio]
+ffmpeg = "ffmpeg"
+max_segment_sec = 28.0
+silence_dbfs = -60.0     # a segment quieter than this everywhere is not sent to the model
+denoise = false
+part_minutes = 5          # a recording is transcribed in parts of this length (1-60)
+
+[ui]
+theme = "system"         # system (follow Windows), light or dark
+pause_on_typing = true   # stop playback when the user starts to edit
+
+[asr]
+profile = "visai"
+
+[asr.profiles.fast]
+adapter = "pythaiasr"
+model = "paxa_poopeyasr_int8"
+options = { pauses_in_spans = true }
+
+[asr.profiles.accurate]
+adapter = "pythaiasr"
+model = "openthai_asr_offline"
+needs = "torch"          # offered only where this package is installed
+options = { timestamps = false, num_beams = 1 }
+
+[asr.profiles.visai]
+adapter = "pythaiasr"
+model = "visai_openspeech_offline_int8"
+
+[diarization]            # who speaks when; files are below data_dir/models
+adapter = "sherpa"
+segmentation = "diarization/segmentation/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+embedding = "diarization/embedding/wespeaker_en_voxceleb_CAM++.onnx"
