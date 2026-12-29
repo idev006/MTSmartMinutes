@@ -1,6 +1,7 @@
 """Make the zip that is installed on another machine: python scripts/build_release.py
 
-Only files of the last commit and the models named below go in, so nothing private can.
+Only the files of the last commit that are named below go in, so nothing private can.
+The models are not in it: install.ps1 downloads those of installer/models.txt.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ FILES = {
     "installer/startUI.bat": "startUI.bat",
     "installer/THIRD-PARTY.txt": "THIRD-PARTY.txt",
     "installer/install.ps1": "installer/install.ps1",
+    "installer/models.txt": "installer/models.txt",
     "config/default.toml": "config/default.toml",
     "constraints.txt": "constraints.txt",
     "pyproject.toml": "pyproject.toml",
@@ -28,19 +30,6 @@ FILES = {
 }
 GUIDE = "doc/07-install-guide.md"
 NEW_PAGE = "ถ้าติดปัญหา"  # the heading that starts the second page of the guide
-VISAI = "pythaiasr/visai-openspeech-offline-flash-preview-onnx"
-PYANNOTE = "diarization/segmentation/sherpa-onnx-pyannote-segmentation-3-0"
-MODELS = [
-    f"{VISAI}/cross_kv3.int8.onnx",
-    f"{VISAI}/dec_lean_argmax.int8.onnx",
-    f"{VISAI}/dec_prefill_argmax.int8.onnx",
-    f"{VISAI}/encoder5.int8.onnx",
-    f"{VISAI}/spec.json",
-    f"{VISAI}/tokenizer.model",
-    f"{PYANNOTE}/LICENSE",
-    f"{PYANNOTE}/model.onnx",
-    "diarization/embedding/wespeaker_en_voxceleb_CAM++.onnx",
-]
 
 
 def _git(*arguments: str) -> bytes:
@@ -48,7 +37,7 @@ def _git(*arguments: str) -> bytes:
 
 
 def package_files() -> dict[str, bytes]:
-    """Everything except the models and the guide, by its name in the package."""
+    """Everything except the guide, by its name in the package."""
     result = {}
     for path in _git("ls-tree", "-r", "-z", "--name-only", "HEAD").decode().split("\0"):
         for source, target in FILES.items():
@@ -114,13 +103,6 @@ def main() -> int:
     if _git("status", "--porcelain", "--untracked-files=no").strip():
         print("error: commit first; the package is made from the last commit", file=sys.stderr)
         return 1
-    from mtsmartminutes.core.config import load_config
-
-    models = Path(load_config().app.data_dir) / "models"
-    missing = [name for name in MODELS if not (models / name).is_file()]
-    if missing:
-        print("error: missing models: " + ", ".join(missing), file=sys.stderr)
-        return 1
     files = package_files()
     version = tomllib.loads(files["pyproject.toml"].decode())["project"]["version"]
     commit = _git("rev-parse", "--short", "HEAD").decode().strip()
@@ -131,21 +113,13 @@ def main() -> int:
     write_guide((ROOT / GUIDE).read_text(encoding="utf-8"), guide)
     files["INSTALL-GUIDE.pdf"] = guide.read_bytes()
 
-    sums = []
     package = out / f"{NAME}-{version}-setup.zip"
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in sorted(files.items()):
             archive.writestr(f"{NAME}/{name}", data)
-        for name in MODELS:
-            with (models / name).open("rb") as file:
-                sums.append(f"{hashlib.file_digest(file, 'sha256').hexdigest()}  {name}")
-            # Models hardly get smaller; storing them makes unpacking quick.
-            kind = zipfile.ZIP_STORED if name.endswith(".onnx") else zipfile.ZIP_DEFLATED
-            archive.write(models / name, f"{NAME}/models/{name}", kind)
-        archive.writestr(f"{NAME}/models.sha256", "\r\n".join(sums) + "\r\n")
     with package.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
-    print(f"{package}\n{package.stat().st_size / 2**20:.0f} MB, {commit}, sha256 {digest}")
+    print(f"{package}\n{package.stat().st_size / 1024:.0f} KB, {commit}, sha256 {digest}")
     return 0
 
 

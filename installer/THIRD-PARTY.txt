@@ -1,5 +1,5 @@
-Models in this package
-======================
+Models that install.bat downloads (addresses: installer/models.txt)
+===================================================================
 
 VISAI OpenSpeech Offline Flash (preview), ONNX int8 conversion by PyThaiNLP
   https://huggingface.co/pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx
@@ -7,14 +7,14 @@ VISAI OpenSpeech Offline Flash (preview), ONNX int8 conversion by PyThaiNLP
   Not changed.
 
 pyannote segmentation 3.0, ONNX conversion by the sherpa-onnx project
-  https://github.com/k2-fsa/sherpa-onnx/releases
+  https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0
   Licence: MIT. The text is beside the model:
-  models/diarization/segmentation/sherpa-onnx-pyannote-segmentation-3-0/LICENSE
+  <data folder>/models/diarization/segmentation/sherpa-onnx-pyannote-segmentation-3-0/LICENSE
 
 WeSpeaker VoxCeleb CAM++, ONNX, from the sherpa-onnx project
-  https://github.com/k2-fsa/sherpa-onnx/releases
+  https://huggingface.co/csukuangfj/speaker-embedding-models
   Licence: CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
   Not changed.
 
-Python, FFmpeg and the Python packages are not in this package. install.bat gets them from
+Python, FFmpeg and the Python packages are downloaded too, from
 python.org and pypi.org, each under its own licence.

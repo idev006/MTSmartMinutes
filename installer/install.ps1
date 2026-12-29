@@ -25,6 +25,29 @@ function Test-Python {
     & $Python -c "import pip, sys; sys.exit(sys.version_info[:2] != tuple(map(int, '$PythonTag'.split('.'))))"
     return $LASTEXITCODE -eq 0
 }
+function Test-Hash($Path, $Hash) {
+    return (Test-Path -LiteralPath $Path) -and (Get-FileHash -LiteralPath $Path).Hash -eq $Hash
+}
+function Get-Model($Hash, $To, $Url) {
+    if (Test-Hash $To $Hash) { return }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $To) | Out-Null
+    $Part = "$To.part"
+    $File = Split-Path -Leaf $To
+    foreach ($Try in 1, 2) {
+        Write-Host "ดาวน์โหลด $File"
+        # Goes on where an earlier download stopped.
+        & "$env:SystemRoot\System32\curl.exe" -fL --progress-bar --retry 5 --connect-timeout 30 -C - -o $Part $Url
+        $Result = $LASTEXITCODE
+        if (Test-Hash $Part $Hash) {
+            Move-Item -LiteralPath $Part -Destination $To -Force
+            return
+        }
+        # 22 and 33: the server cannot go on from this part. Anything else is the network.
+        if ($Result -notin 0, 22, 33) { break }
+        Remove-Item -LiteralPath $Part -ErrorAction SilentlyContinue
+    }
+    Stop-Install "ดาวน์โหลด $File ไม่ได้ ตรวจอินเทอร์เน็ตแล้วรัน install.bat ใหม่ จะโหลดต่อจากที่ค้าง"
+}
 
 try {
     Write-Step "1/6 ตรวจเครื่อง"
@@ -89,20 +112,13 @@ try {
         [IO.File]::WriteAllText($UserConfig, $Toml)   # UTF-8 without a mark, as TOML wants
     }
 
-    Write-Step "5/6 วางโมเดล"
+    Write-Step "5/6 ดาวน์โหลดโมเดล (ราว 550 MB ครั้งแรกครั้งเดียว)"
     $Data = & $Python -c "from mtsmartminutes.core.config import load_config; print(load_config().app.data_dir)"
     if ($LASTEXITCODE -ne 0) { Stop-Install "ค่าใน $UserConfig ไม่ถูกต้อง" }
-    foreach ($Line in Get-Content -LiteralPath "$App\models.sha256") {
-        $Hash, $Name = $Line -split '  ', 2
-        $To = Join-Path $Data "models\$Name"
-        if ((Test-Path -LiteralPath $To) -and (Get-FileHash -LiteralPath $To).Hash -eq $Hash) { continue }
-        $From = Join-Path $App "models\$Name"
-        if (-not (Test-Path -LiteralPath $From)) { Stop-Install "ไม่มีไฟล์ models\$Name แตก zip ใหม่ทั้งไฟล์" }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $To) | Out-Null
-        Copy-Item -LiteralPath $From -Destination $To -Force
-        if ((Get-FileHash -LiteralPath $To).Hash -ne $Hash) {
-            Stop-Install "ไฟล์ models\$Name เสีย คัดลอก zip มาใหม่แล้วแตกอีกครั้ง"
-        }
+    $List = Get-Content -LiteralPath "$App\installer\models.txt" | Where-Object { $_ -notlike '#*' }
+    foreach ($Line in $List) {
+        $Hash, $Name, $Url = $Line -split '  '
+        Get-Model $Hash (Join-Path $Data "models\$($Name.Replace('/', '\'))") $Url
     }
     Write-Host "ครบ"
 
